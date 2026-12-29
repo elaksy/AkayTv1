@@ -1,0 +1,11 @@
+OK   göründü: Kim izliyor (2. deneme)
+OK   ekranda var: Nasıl kullanıyorsun
+OK   ekranda var: Devam et
+OK   dokun: Devam et
+OK   göründü: Merhaba (5. deneme)
+OK   göründü: Kim izliyor (2. deneme)
+YOK  seçim tekrar soruldu
+OK   dokun: Deneme
+OK   göründü: Merhaba (4. deneme)
+Diziler: 'Sonuç bulunamadı' görülme sayısı=0, içerik geldi=1
+Süre: 154 sn (betik)
