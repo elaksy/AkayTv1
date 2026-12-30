@@ -267,9 +267,9 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var detail by remember { mutableStateOf<Item?>(null) }
     var play by remember { mutableStateOf<PlayReq?>(null) }
-    var playApi by remember { mutableStateOf<XtreamApi?>(null) }
+    var playApi by remember { mutableStateOf<MediaApi?>(null) }
     var reload by remember { mutableIntStateOf(0) }
-    var apis by remember { mutableStateOf<Map<String, XtreamApi?>>(emptyMap()) }
+    var apis by remember { mutableStateOf<Map<String, MediaApi?>>(emptyMap()) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(SearchBus.tick) { if (SearchBus.tick > 0 && play == null) { detail = null; tab = 0 } }
@@ -288,7 +288,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
             val bad = res.filter { it.third.isFailure }
             if (ok.isEmpty()) error = bad.firstOrNull()?.third?.exceptionOrNull()?.message ?: "Yüklenemedi"
             else {
-                apis = tags.associate { (a, t) -> t to a.takeIf { it.type == "xtream" }?.let { XtreamApi(it) } }
+                apis = tags.associate { (a, t) -> t to when (a.type) { "xtream" -> XtreamApi(a); "addon" -> AddonApi(a); else -> null } }
                 baseCat = withContext(Dispatchers.Default) { Perf.time("Listeleri birleştirme") { mergeCatalogs(ok.map { Triple(it.first, it.second, it.third.getOrThrow()) }, enabled.size > 1) } }
                 catalog = baseCat
                 Perf.add("Listeler birleştirildi, ekran hazır: ${(System.nanoTime() - perfT0) / 1_000_000} ms (açılıştan beri)")
@@ -300,7 +300,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                 val extra = runCatching { withContext(Dispatchers.IO) { NatRadio.load() } }.getOrNull()
                 if (!extra.isNullOrEmpty()) catalog = withContext(Dispatchers.Default) { NatRadio.addTo(bc, extra) }
             }
-            tags.forEach { (a, t) -> apis[t]?.let { ap -> try { st.setExpiry(a.id, withContext(Dispatchers.IO) { ap.login() }) } catch (e: Exception) { } } }
+            tags.forEach { (a, t) -> if (a.type == "xtream") apis[t]?.let { ap -> try { st.setExpiry(a.id, withContext(Dispatchers.IO) { (ap as XtreamApi).login() }) } catch (e: Exception) { } } }
         }
     }
     val hidL = st.prefs.str("hid_LIVE"); val hidM = st.prefs.str("hid_MOVIE"); val hidS = st.prefs.str("hid_SERIES")

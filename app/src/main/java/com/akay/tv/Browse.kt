@@ -53,7 +53,7 @@ object ScrollMem { val m = HashMap<String, Int>() }
 object EpgCache { val m = HashMap<String, Pair<Long, List<Epg>>>(); val gate = kotlinx.coroutines.sync.Semaphore(4) }
 
 @Composable
-fun ContentScreen(kind: Kind, cat: Catalog, st: AppState, profile: Profile, radio: Boolean, apiOf: (Item) -> XtreamApi?, onOpen: (Item) -> Unit) {
+fun ContentScreen(kind: Kind, cat: Catalog, st: AppState, profile: Profile, radio: Boolean, apiOf: (Item) -> MediaApi?, onOpen: (Item) -> Unit) {
     val ctx = LocalContext.current
     val pf = st.prefs
     val tag = "$kind$radio"
@@ -344,7 +344,7 @@ private fun RailItem(icon: String, name: String, count: String, selected: Boolea
 
 /** Canlı TV satırı: sıra no, logo karosu, kanal adı, şimdi oynayan program ve ilerleme çubuğu. Uzun bas: favori. */
 @Composable
-private fun LiveRow(no: Int, ch: Item, fav: Boolean, api: XtreamApi?, showEpg: Boolean, showLogo: Boolean, catLabel: String, onClick: () -> Unit, onLong: () -> Unit) {
+private fun LiveRow(no: Int, ch: Item, fav: Boolean, api: MediaApi?, showEpg: Boolean, showLogo: Boolean, catLabel: String, onClick: () -> Unit, onLong: () -> Unit) {
     var epg by remember(ch.key) { mutableStateOf(EpgCache.m[ch.key]?.second.orEmpty()) }
     LaunchedEffect(ch.key) {
         if (api != null && showEpg) {

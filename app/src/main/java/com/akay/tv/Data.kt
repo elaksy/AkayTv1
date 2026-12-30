@@ -15,7 +15,7 @@ import java.util.concurrent.TimeUnit
 enum class Kind { LIVE, MOVIE, SERIES }
 
 data class Account(
-    val id: String, val name: String, val type: String, // "xtream" | "m3u"
+    val id: String, val name: String, val type: String, // "xtream" | "m3u" | "json" | "builtin" | "addon"
     val server: String = "", val user: String = "", val pass: String = "", val url: String = "",
     val target: String? = "auto", // auto | live | movie | series: listenin hangi bölümde görüneceği
     val pack: String? = null // kodla açılan özel bölümün adı; doluysa tüm içerik tek kategoride toplanır
@@ -178,7 +178,14 @@ private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 private fun b64(s: String) = try { String(Base64.decode(s, Base64.DEFAULT)) } catch (e: Exception) { s }
 
 // ---------- Xtream ----------
-class XtreamApi(private val a: Account) {
+
+/** Xtream ve eklenti kaynaklarının ortak arayüzü: dizi bölümleri ve kısa EPG. */
+interface MediaApi {
+    fun episodes(seriesId: String): List<Episode>
+    fun shortEpg(streamId: String): List<Epg> = emptyList()
+}
+
+class XtreamApi(private val a: Account) : MediaApi {
     private val base = a.server.trim().trimEnd('/')
     private fun call(action: String = "", extra: String = ""): String {
         val url = "$base/player_api.php?username=${enc(a.user)}&password=${enc(a.pass)}" +
@@ -230,7 +237,7 @@ class XtreamApi(private val a: Account) {
         }
     }
 
-    fun episodes(seriesId: String): List<Episode> {
+    override fun episodes(seriesId: String): List<Episode> {
         val o = JsonParser.parseString(call("get_series_info", "&series_id=$seriesId")).asJsonObject
         val eps = o.get("episodes")
         val out = mutableListOf<Episode>()
@@ -245,10 +252,108 @@ class XtreamApi(private val a: Account) {
         return out.sortedWith(compareBy({ it.season }, { it.num }))
     }
 
-    fun shortEpg(streamId: String): List<Epg> {
+    override fun shortEpg(streamId: String): List<Epg> {
         val o = JsonParser.parseString(call("get_short_epg", "&stream_id=$streamId&limit=4")).asJsonObject
         return o.get("epg_listings")?.objs().orEmpty().map {
             Epg(b64(it.str("title")), it.str("start_timestamp").toLongOrNull() ?: 0, it.str("stop_timestamp").toLongOrNull() ?: 0)
+        }
+    }
+}
+
+// ---------- Eklentiler (JSON API) ----------
+
+/**
+ * Eklenti kaynağı: base adresteki manifest.json ile tanımlanan, içeriğini JSON API'den sağlayan
+ * kaynak. Cihazda kod ÇALIŞTIRILMAZ; yalnızca veri çekilir (güvenli).
+ *
+ * manifest.json (GET {base}/manifest.json):
+ * {
+ *   "id": "com.ornek.eklenti", "name": "Örnek Eklenti", "version": "1.0.0",
+ *   "description": "…", "icon": "https://…/icon.png",
+ *   "kinds": ["LIVE", "MOVIE", "SERIES"],
+ *   "endpoints": {
+ *     "catalog": "/catalog/{id}.json",
+ *     "episodes": "/episodes/{id}/{seriesId}.json"
+ *   }
+ * }
+ *
+ * catalog yanıtı (GET {base}{catalog}): türler tek nesnede; her türde { cats, items }:
+ * { "LIVE":  { "cats": [{"id":"haber","name":"Haber"}],
+ *              "items": [{"id":"1","title":"Kanal","image":"…","catId":"haber","url":"…","ext":"","rating":"","epgId":""}] },
+ *   "MOVIE":  { … },
+ *   "SERIES": { … } }
+ * "MOVIE"/"SERIES" anahtarları küçük harfle de yazılabilir; ayrıca "kinds" alt nesnesi de kabul edilir.
+ *
+ * episodes yanıtı (GET {base}{episodes}):
+ * { "episodes": [ {"id":"1","title":"1. Bölüm","season":1,"num":1,"url":"…","image":"","plot":""} ] }
+ */
+class AddonApi(private val a: Account) : MediaApi {
+
+    val base = a.url.trim().trimEnd('/').let { if (it.startsWith("http")) it else "https://$it" }
+    private var man: JsonObject? = null
+
+    private fun JsonObject.s(vararg k: String): String {
+        for (n in k) { val e = get(n); if (e != null && e.isJsonPrimitive) { val v = e.asString; if (v.isNotBlank()) return v } }
+        return ""
+    }
+
+    fun manifest(): JsonObject {
+        man?.let { return it }
+        val m = JsonParser.parseString(Http.getCached("$base/manifest.json", 24 * 60 * 60 * 1000L))
+        if (!m.isJsonObject) throw RuntimeException("manifest.json geçerli bir JSON nesnesi değil")
+        man = m.asJsonObject
+        return man!!
+    }
+
+    private fun ep(name: String, def: String): String =
+        manifest().obj("endpoints")?.str(name)?.takeIf { it.isNotBlank() } ?: def
+
+    fun catalog(): Catalog {
+        val path = ep("catalog", "/catalog/{id}.json").replace("{id}", a.id)
+        val root = JsonParser.parseString(Http.getCached(base + path, 30 * 60 * 1000L)).asJsonObject
+        val kindsObj = root.obj("kinds") ?: root
+        val cats = Kind.values().associateWith { mutableListOf<Cat>() }
+        val items = Kind.values().associateWith { mutableListOf<Item>() }
+        for (k in Kind.values()) {
+            val o = kindsObj.get(k.name)?.takeIf { it.isJsonObject }?.asJsonObject
+                ?: kindsObj.get(k.name.lowercase())?.takeIf { it.isJsonObject }?.asJsonObject
+                ?: continue
+            val cl = o.get("cats")?.objs().orEmpty().mapIndexed { ci, it ->
+                Cat(it.str("id").ifBlank { it.str("name").ifBlank { "g$ci" } }, it.str("name").ifBlank { "Kategori" })
+            }
+            val il = o.get("items")?.objs().orEmpty()
+            // Kategorisi olmayan içerikler "Diğer" altında görünür (bölümde kaybolmasınlar)
+            val catList = if (cl.isEmpty() && il.isNotEmpty()) listOf(Cat("diger", "Diğer")) else cl
+            cats.getValue(k).addAll(catList)
+            items.getValue(k).addAll(il.mapIndexed { i, e ->
+                val url = e.s("url", "link", "stream", "src")
+                val cid = e.str("catId").ifBlank { e.s("cat", "category", "group") }
+                    .ifBlank { catList.firstOrNull()?.id ?: "diger" }
+                Item(
+                    k, e.str("id").ifBlank { "p$i" },
+                    e.s("title", "name").ifBlank { url.substringAfterLast('/').ifBlank { "İsimsiz" } },
+                    e.s("image", "poster", "logo", "icon", "thumbnail"), cid, url,
+                    e.str("ext"), e.s("epgId", "epg_id", "tvg_id"), e.s("rating", "imdb")
+                )
+            })
+        }
+        if (items.values.all { it.isEmpty() })
+            throw RuntimeException("Eklenti katalog yanıtında içerik bulunamadı")
+        return Catalog(cats.mapValues { it.value.toList() }, items.mapValues { it.value.toList() })
+    }
+
+    override fun episodes(seriesId: String): List<Episode> {
+        val path = ep("episodes", "/episodes/{id}/{seriesId}.json")
+            .replace("{id}", a.id)
+            .replace("{seriesId}", URLEncoder.encode(seriesId, "UTF-8"))
+        val root = JsonParser.parseString(Http.get(base + path))
+        val arr = if (root.isJsonObject) root.asJsonObject.get("episodes") ?: root else root
+        return arr.objs().map { e ->
+            Episode(
+                e.str("id"), e.s("title", "name").ifBlank { "Bölüm" },
+                e.str("season").toIntOrNull() ?: 1, e.str("num").toIntOrNull() ?: 0,
+                e.s("url", "link", "stream"), e.s("image", "poster"), e.s("plot", "description")
+            )
         }
     }
 }
@@ -376,6 +481,7 @@ private fun loadCatalogRaw(a: Account): Catalog {
         return c
     }
     if (a.type == "json") return Perf.time("$nm · JSON okuma+işleme") { JsonSource.parse(readList(a.url)) }
+    if (a.type == "addon") return Perf.time("$nm · eklenti katalog") { AddonApi(a).catalog() }
     val api = XtreamApi(a)
     Perf.time("$nm · giriş") { api.login() }
     val cats = mutableMapOf<Kind, List<Cat>>(); val items = mutableMapOf<Kind, List<Item>>()

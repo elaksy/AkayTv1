@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-fun DetailScreen(item: Item, st: AppState, profile: Profile, api: XtreamApi?, onBack: () -> Unit, onPlay: (url: String, title: String, key: String, queue: List<QItem>) -> Unit) {
+fun DetailScreen(item: Item, st: AppState, profile: Profile, api: MediaApi?, onBack: () -> Unit, onPlay: (url: String, title: String, key: String, queue: List<QItem>) -> Unit) {
     var info by remember { mutableStateOf<TmdbInfo?>(null) }
     var eps by remember { mutableStateOf<List<Episode>>(emptyList()) }
     var season by remember { mutableIntStateOf(1) }
@@ -155,7 +155,7 @@ fun DetailScreen(item: Item, st: AppState, profile: Profile, api: XtreamApi?, on
             }
             if (!isGroup && item.kind == Kind.SERIES && (ia || (api != null && item.url.isBlank()))) {
                 SectionTitle("Bölümler")
-                if (api == null && !ia) Text("Dizi bölümleri yalnızca Xtream hesaplarında desteklenir.")
+                if (api == null && !ia) Text("Dizi bölümleri yalnızca Xtream hesapları ve eklentilerde desteklenir.")
                 err?.let { Text("Hata: $it", color = MaterialTheme.colorScheme.error) }
                 val seasons = eps.map { it.season }.distinct()
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

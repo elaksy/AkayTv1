@@ -154,6 +154,7 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
     var page by rememberSaveable { mutableStateOf("") }
     var addAcc by remember { mutableStateOf(false) }
     var addProf by remember { mutableStateOf(false) }
+    var addPlug by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     val pings = remember { mutableStateMapOf<String, String>() }
     var catKind by rememberSaveable { mutableStateOf("LIVE") }
@@ -172,6 +173,7 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
         Triple("play", "▶", "Oynatıcı") to "Oran, hız, jestler, tampon, PiP, harici oynatıcı",
         Triple("subs", "💬", "Altyazı ve ses") to "Dil, boyut, renk, otomatik altyazı",
         Triple("content", "🗂", "İçerik ve kategoriler") to "Kategori gizleme, yetişkin içerik filtresi",
+        Triple("plugins", "🧩", "Eklentiler") to "URL ile eklenti kur; içerik Canlı TV, Film ve Dizi bölümlerinde görünür",
         Triple("data", "☁", "Yedekleme ve veri") to "Yedek, otomatik yedek, önbellek, temizlik, sıfırlama",
         Triple("power", "🔋", "Pil ve performans") to "Düşük güç modu, animasyonlar, sistem pil ayarları",
         Triple("about", "ℹ", "Hakkında") to "Sürüm, gizlilik ve yasal bilgiler"
@@ -260,7 +262,7 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(a.name)
-                                Text((if (a.type == "xtream") "Xtream • bitiş ${fmtExp(st.expiry[a.id].orEmpty())}" else if (a.type == "builtin") "Hazır arşiv" else if (a.type == "json") "JSON" else "M3U") + (pings[a.id]?.let { " • $it" } ?: ""), fontSize = 12.sp, color = Dim)
+                                Text((if (a.type == "xtream") "Xtream • bitiş ${fmtExp(st.expiry[a.id].orEmpty())}" else if (a.type == "builtin") "Hazır arşiv" else if (a.type == "json") "JSON" else if (a.type == "addon") "Eklenti" else "M3U") + (pings[a.id]?.let { " • $it" } ?: ""), fontSize = 12.sp, color = Dim)
                             }
                             Text("▲", Modifier.tvFocus().clickable { st.moveAccount(a.id, -1) }.padding(8.dp), color = if (i > 0) Color.White else Color.DarkGray)
                             Text("▼", Modifier.tvFocus().clickable { st.moveAccount(a.id, 1) }.padding(8.dp), color = if (i < st.accounts.lastIndex) Color.White else Color.DarkGray)
@@ -444,6 +446,26 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
                     HiddenCats(pf, key, hidden, list, catKind)
                 }
             }
+            "plugins" -> {
+                Group("🧩 Kurulu eklentiler") {
+                    Text("Eklentiler, JSON API üzerinden içerik sağlayan adreslerdir. Cihazda kod çalıştırılmaz; içerikleri otomatik olarak Canlı TV, Film ve Dizi bölümlerine eklenir.", fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f))
+                    val plug = st.accounts.filter { it.type == "addon" }
+                    plug.forEach { a ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Switch(pf.bool("accOn_${a.id}", true), { pf.set("accOn_${a.id}", it) })
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(a.name)
+                                Text(a.url, fontSize = 12.sp, color = Dim, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                            TextButton(onClick = { confirm = "“${a.name}” eklentisi kaldırılsın mı?" to { st.removeAccount(a.id) } }) { Text("Kaldır") }
+                        }
+                    }
+                    if (plug.isEmpty()) Text("Henüz eklenti kurulmadı.", color = Dim, fontSize = 13.sp)
+                    Spacer(Modifier.height(8.dp))
+                    GradButton("+ Eklenti ekle") { addPlug = true }
+                }
+            }
             "data" -> {
                 Group("☁ Yedek") {
                     Text("Güvenlik için dışarıya yedek dosyası verilmez. Bilgilerin yalnızca bu cihazda saklanır.", fontSize = 13.sp, color = Dim)
@@ -585,6 +607,16 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
         }
     }
     if (addProf) AddProfileDialog(onDismiss = { addProf = false }) { n, pin, kids -> st.addProfile(n, pin, kids); addProf = false }
+    if (addPlug) AddAddonDialog(onDismiss = { addPlug = false }) { acc, done ->
+        scope.launch {
+            try {
+                val api = AddonApi(acc)
+                val man = withContext(Dispatchers.IO) { api.manifest() }
+                st.addAccount(acc.copy(name = man.str("name").ifBlank { "Eklenti" }, url = api.base))
+                addPlug = false; done(null)
+            } catch (e: Exception) { done(e.message ?: "Eklenti adresine ulaşılamadı") }
+        }
+    }
 }
 
 @Composable
@@ -668,6 +700,32 @@ private fun AddProfileDialog(onDismiss: () -> Unit, onAdd: (String, String, Bool
             }
         },
         confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onAdd(name.trim(), pin, kids) }) { Text("Ekle") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("İptal") } }
+    )
+}
+
+@Composable
+private fun AddAddonDialog(onDismiss: () -> Unit, onAdd: (Account, (String?) -> Unit) -> Unit) {
+    var url by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Eklenti ekle") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Adresin kökünde manifest.json bulunan bir JSON eklentisi. Örn: https://ornek.com/eklenti", fontSize = 12.sp, color = Dim)
+                OutlinedTextField(url, { url = it }, singleLine = true, label = { Text("Eklenti adresi") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
+                err?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = url.isNotBlank() && !busy, onClick = {
+                busy = true; err = null
+                onAdd(Account("pl-" + UUID.randomUUID(), "Eklenti", "addon", url = url.trim()), { e -> busy = false; err = e })
+            }) { Text(if (busy) "Denetleniyor…" else "Kur") }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("İptal") } }
     )
 }

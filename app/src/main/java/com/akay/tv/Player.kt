@@ -292,7 +292,7 @@ private class Opt(val label: String, val sel: Boolean, val act: () -> Unit)
 private val AspectNames = listOf("Sığdır", "Doldur", "Yakınlaştır", "16:9", "4:3")
 
 @Composable
-fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: XtreamApi?, onClose: () -> Unit) {
+fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val act = remember { ctx.findActivity() }
     val view = LocalView.current
