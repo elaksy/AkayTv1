@@ -48,7 +48,7 @@ object Nuvio {
             val list = store.getOrPut(url.host) { java.util.Collections.synchronizedList(mutableListOf()) }
             kotlin.synchronized(list) {
                 cookies.forEach { c ->
-                    list.removeAll { it.name() == c.name() && it.path() == c.path() }
+                    list.removeAll { it.name == c.name && it.path == c.path }
                     list.add(c)
                 }
             }
