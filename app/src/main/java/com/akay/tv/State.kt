@@ -109,6 +109,15 @@ class AppState(ctx: Context) {
         val l = accounts.toMutableList(); val t = l[i]; l[i] = l[j]; l[j] = t
         accounts = l; save("accounts", accounts)
     }
+    /** Eklentiyi yalnızca diğer eklentiler arasında kaydırır (listelerin sırası değişmez). */
+    fun moveAddon(id: String, dir: Int) {
+        val i = accounts.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val idxs = accounts.mapIndexedNotNull { j, a -> if (a.type == "addon") j else null }
+        val j = idxs.getOrNull(idxs.indexOf(i) + dir) ?: return
+        val l = accounts.toMutableList(); val t = l[i]; l[i] = l[j]; l[j] = t
+        accounts = l; save("accounts", accounts)
+    }
     fun removeRecent(pid: String, item: Item) {
         recents = recents + (pid to recents[pid].orEmpty().filterNot { it.key == item.key }); save("recents", recents)
         progress = progress - "$pid|${item.key}"; save("progress", progress)

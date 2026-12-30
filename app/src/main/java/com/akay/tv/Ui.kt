@@ -270,38 +270,56 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     var playApi by remember { mutableStateOf<MediaApi?>(null) }
     var reload by remember { mutableIntStateOf(0) }
     var apis by remember { mutableStateOf<Map<String, MediaApi?>>(emptyMap()) }
+    var addonCats by remember { mutableStateOf<Map<String, Catalog>>(emptyMap()) }
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(SearchBus.tick) { if (SearchBus.tick > 0 && play == null) { detail = null; tab = 0 } }
     LaunchedEffect(enabledKey, reload) {
-        catalog = null; error = null
+        catalog = null; addonCats = emptyMap(); error = null; apis = emptyMap()
         Perf.clear()
         val perfT0 = System.nanoTime()
-        var baseCat: Catalog? = null
+        loading = true
         if (enabled.isNotEmpty()) {
-            loading = true
             val tags = enabled.mapIndexed { i, a -> a to (if (i == 0) "" else a.id.take(6)) }
-            val res = kotlinx.coroutines.coroutineScope {
-                tags.map { (a, t) -> async(Dispatchers.IO) { Triple(t, a, runCatching { loadCatalog(a) }) } }.awaitAll()
+            apis = tags.associate { (a, t) -> t to when (a.type) { "xtream" -> XtreamApi(a); "addon" -> AddonApi(a); else -> null } }
+            // Eklentiler ana kataloğa karışmaz; ayrı yüklenip yalnızca Eklentiler sekmesinde görünür
+            val mainAccs = enabled.filter { it.type != "addon" }
+            val addonAccs = enabled.filter { it.type == "addon" }
+            var baseCat: Catalog? = null
+            if (mainAccs.isNotEmpty()) {
+                val res = kotlinx.coroutines.coroutineScope {
+                    tags.filter { it.first.type != "addon" }.map { (a, t) -> async(Dispatchers.IO) { Triple(t, a, runCatching { loadCatalog(a) }) } }.awaitAll()
+                }
+                val ok = res.filter { it.third.isSuccess }
+                val bad = res.filter { it.third.isFailure }
+                if (ok.isEmpty()) error = bad.firstOrNull()?.third?.exceptionOrNull()?.message ?: "Yüklenemedi"
+                else {
+                    baseCat = withContext(Dispatchers.Default) { Perf.time("Listeleri birleştirme") { mergeCatalogs(ok.map { Triple(it.first, it.second, it.third.getOrThrow()) }, mainAccs.size > 1) } }
+                    catalog = baseCat
+                    Perf.add("Listeler birleştirildi, ekran hazır: ${(System.nanoTime() - perfT0) / 1_000_000} ms (açılıştan beri)")
+                    if (bad.isNotEmpty()) android.widget.Toast.makeText(ctx, "Yüklenemeyen liste: " + bad.joinToString { it.second.name }, android.widget.Toast.LENGTH_LONG).show()
+                }
+            } else {
+                catalog = Catalog(emptyMap(), emptyMap())
             }
-            val ok = res.filter { it.third.isSuccess }
-            val bad = res.filter { it.third.isFailure }
-            if (ok.isEmpty()) error = bad.firstOrNull()?.third?.exceptionOrNull()?.message ?: "Yüklenemedi"
-            else {
-                apis = tags.associate { (a, t) -> t to when (a.type) { "xtream" -> XtreamApi(a); "addon" -> AddonApi(a); else -> null } }
-                baseCat = withContext(Dispatchers.Default) { Perf.time("Listeleri birleştirme") { mergeCatalogs(ok.map { Triple(it.first, it.second, it.third.getOrThrow()) }, enabled.size > 1) } }
-                catalog = baseCat
-                Perf.add("Listeler birleştirildi, ekran hazır: ${(System.nanoTime() - perfT0) / 1_000_000} ms (açılıştan beri)")
-                if (bad.isNotEmpty()) android.widget.Toast.makeText(ctx, "Yüklenemeyen liste: " + bad.joinToString { it.second.name }, android.widget.Toast.LENGTH_LONG).show()
+            if (addonAccs.isNotEmpty()) {
+                addonCats = withContext(Dispatchers.IO) {
+                    addonAccs.mapNotNull { a ->
+                        val t = tags.first { it.first.id == a.id }.second
+                        runCatching { a.id to Perf.time("Eklenti kataloğu · ${a.name}") { mergeCatalogs(listOf(Triple(t, a, AddonApi(a).catalog())), false) } }.getOrNull()
+                    }.toMap()
+                }
+                val failed = addonAccs.filter { it.id !in addonCats }
+                if (failed.isNotEmpty()) android.widget.Toast.makeText(ctx, "Yüklenemeyen eklenti: " + failed.joinToString { it.name }, android.widget.Toast.LENGTH_LONG).show()
             }
-            loading = false
-            val bc = baseCat
-            if (bc != null && st.prefs.bool("natRadio", true)) {
+            val bc = catalog
+            if (bc != null && bc.items.values.any { it.isNotEmpty() } && st.prefs.bool("natRadio", true)) {
                 val extra = runCatching { withContext(Dispatchers.IO) { NatRadio.load() } }.getOrNull()
                 if (!extra.isNullOrEmpty()) catalog = withContext(Dispatchers.Default) { NatRadio.addTo(bc, extra) }
             }
             tags.forEach { (a, t) -> if (a.type == "xtream") apis[t]?.let { ap -> try { st.setExpiry(a.id, withContext(Dispatchers.IO) { (ap as XtreamApi).login() }) } catch (e: Exception) { } } }
         }
+        loading = false
     }
     val hidL = st.prefs.str("hid_LIVE"); val hidM = st.prefs.str("hid_MOVIE"); val hidS = st.prefs.str("hid_SERIES")
     val hideAdult = st.prefs.bool("hideAdult", false)
@@ -387,7 +405,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                         2 -> ContentScreen(Kind.MOVIE, cat!!, st, profile, false, { apis[it.acc] }, ::open)
                         3 -> ContentScreen(Kind.SERIES, cat!!, st, profile, false, { apis[it.acc] }, ::open)
                         4 -> ContentScreen(Kind.LIVE, cat!!, st, profile, true, { apis[it.acc] }, ::open)
-                        6 -> AddonsScreen(st) { reload++ }
+                        6 -> AddonsScreen(st, addonCats, ::open) { tab = 5 }
                         else -> SettingsScreen(st, profile, cat, onSwitch) { reload++ }
                     }
                 }

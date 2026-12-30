@@ -1,10 +1,15 @@
 package com.akay.tv
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -12,91 +17,107 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.UUID
+import coil.compose.AsyncImage
 
-/** Eklentiler sekmesi: JSON API eklentileri burada kurulur, açılır/kapatılır ve kaldırılır. */
+private val KindNames = mapOf(Kind.LIVE to "📺 Canlı TV", Kind.MOVIE to "🎬 Filmler", Kind.SERIES to "🎞 Diziler")
+
+/** Alt çubuktaki Eklentiler sekmesi: kurulu eklentilerin içeriği, eklenti eklenti ve kategori kategori afişlerle listelenir. */
 @Composable
-fun AddonsScreen(st: AppState, onChanged: () -> Unit) {
+fun AddonsScreen(st: AppState, cats: Map<String, Catalog>, onOpen: (Item) -> Unit, onManage: () -> Unit) {
     val pf = st.prefs
-    val scope = rememberCoroutineScope()
-    var addPlug by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
-    val plug = st.accounts.filter { it.type == "addon" }
+    var sel by remember { mutableStateOf<Triple<String, Kind, String>?>(null) }
+    val addons = st.accounts.filter { it.type == "addon" && pf.bool("accOn_${it.id}", true) }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Eklentiler, JSON API üzerinden içerik sağlayan adreslerdir. Cihazda kod çalıştırılmaz; içerikleri otomatik olarak Canlı TV, Film ve Dizi bölümlerine eklenir.", fontSize = 13.sp, color = Color.White.copy(alpha = 0.7f))
-        if (plug.isEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(vertical = 36.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("🧩", fontSize = 52.sp)
+    val s = sel
+    if (s != null) {
+        val (aid, kind, catId) = s
+        val a = st.accounts.firstOrNull { it.id == aid }
+        AddonCatView(a?.name.orEmpty(), kind, catId, cats[aid], onOpen) { sel = null }
+        return
+    }
+    if (addons.isEmpty()) {
+        Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("🧩", fontSize = 52.sp)
+            Spacer(Modifier.height(8.dp))
+            Text("Henüz eklenti kurulmadı", fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("Eklenti adreslerini Ayarlar > Eklentiler bölümünden ekleyebilirsin.", Modifier.padding(top = 4.dp), color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(16.dp))
+            GradButton("Ayarlar > Eklentiler") { onManage() }
+        }
+        return
+    }
+    if (cats.isEmpty()) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Violet) }
+        return
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        addons.forEach { a ->
+            val cat = cats[a.id] ?: return@forEach
+            if (cat.items.values.all { it.isEmpty() }) return@forEach
+            Spacer(Modifier.height(8.dp))
+            Text("🧩 ${a.name}", fontSize = 18.sp, fontWeight = FontWeight.Black)
+            if (a.url.isNotBlank()) Text(a.url, fontSize = 11.sp, color = Color.White.copy(alpha = 0.45f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            for (k in Kind.values()) {
+                val kcats = cat.cats[k].orEmpty().filter { c -> cat.items[k].orEmpty().any { it.catId == c.id } }
+                if (kcats.isEmpty()) continue
                 Spacer(Modifier.height(8.dp))
-                Text("Henüz eklenti kurulmadı", color = Color.White.copy(alpha = 0.6f), fontSize = 14.sp)
-            }
-        } else {
-            plug.forEach { a ->
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardBg).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Switch(pf.bool("accOn_${a.id}", true), { pf.set("accOn_${a.id}", it); onChanged() })
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(a.name, fontWeight = FontWeight.Bold)
-                        Text(a.url, fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(KindNames[k].orEmpty(), fontSize = 14.sp, color = MaterialTheme.colorScheme.secondary)
+                kcats.forEach { c ->
+                    val its = cat.items[k].orEmpty().filter { it.catId == c.id }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg)
+                            .tvFocus().clickable { sel = Triple(a.id, k, c.id) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(c.name, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${its.size} içerik ›", fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f))
                     }
-                    TextButton(onClick = { confirm = "“${a.name}” eklentisi kaldırılsın mı?" to { st.removeAccount(a.id); onChanged() } }) { Text("Kaldır") }
+                    Spacer(Modifier.height(6.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        items(its, key = { it.key }) { m -> AddonTile(m) { onOpen(m) } }
+                    }
                 }
             }
+            Spacer(Modifier.height(10.dp))
         }
-        GradButton("+ Eklenti ekle") { addPlug = true }
     }
+}
 
-    if (addPlug) AddAddonDialog(onDismiss = { addPlug = false }) { acc, done ->
-        scope.launch {
-            try {
-                val api = AddonApi(acc)
-                val man = withContext(Dispatchers.IO) { api.manifest() }
-                st.addAccount(acc.copy(name = man.str("name").ifBlank { "Eklenti" }, url = api.base))
-                addPlug = false; done(null); onChanged()
-            } catch (e: Exception) { done(e.message ?: "Eklenti adresine ulaşılamadı") }
+/** Bir kategorinin tamamı: başlık + afiş ızgarası. */
+@Composable
+private fun AddonCatView(plugin: String, kind: Kind, catId: String, cat: Catalog?, onOpen: (Item) -> Unit, onBack: () -> Unit) {
+    val catName = cat?.cats?.get(kind).orEmpty().firstOrNull { it.id == catId }?.name.orEmpty()
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("‹ Geri") }
+            Column(Modifier.weight(1f)) {
+                Text((KindNames[kind].orEmpty() + " · " + catName).trim(' ', '·'), fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (plugin.isNotBlank()) Text(plugin, fontSize = 11.sp, color = Color.White.copy(alpha = 0.5f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        if (cat == null) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Violet) }
+        } else {
+            val its = cat.items[kind].orEmpty().filter { it.catId == catId }
+            LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                items(its, key = { it.key }) { m -> AddonTile(m) { onOpen(m) } }
+            }
         }
     }
-    val c = confirm
-    if (c != null) AlertDialog(
-        onDismissRequest = { confirm = null },
-        title = { Text("Eklentiyi kaldır") },
-        text = { Text(c.first) },
-        confirmButton = { TextButton({ c.second(); confirm = null }) { Text("Kaldır") } },
-        dismissButton = { TextButton({ confirm = null }) { Text("Vazgeç") } }
-    )
 }
 
 @Composable
-private fun AddAddonDialog(onDismiss: () -> Unit, onAdd: (Account, (String?) -> Unit) -> Unit) {
-    var url by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
-    var err by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Eklenti ekle") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Adresin kökünde manifest.json bulunan bir JSON eklentisi. Örn: https://ornek.com/eklenti", fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f))
-                OutlinedTextField(url, { url = it }, singleLine = true, label = { Text("Eklenti adresi") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
-                err?.let { Text(it, color = MaterialTheme.colorScheme.error, fontSize = 13.sp) }
-            }
-        },
-        confirmButton = {
-            TextButton(enabled = url.isNotBlank() && !busy, onClick = {
-                busy = true; err = null
-                onAdd(Account("pl-" + UUID.randomUUID(), "Eklenti", "addon", url = url.trim()), { e -> busy = false; err = e })
-            }) { Text(if (busy) "Denetleniyor…" else "Kur") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("İptal") } }
-    )
+private fun AddonTile(m: Item, onClick: () -> Unit) {
+    Column(Modifier.width(104.dp).tvFocus().clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        AsyncImage(m.image.ifEmpty { null }, null, Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(CardBg), contentScale = ContentScale.Crop)
+        Spacer(Modifier.height(5.dp))
+        Text(m.title, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+    }
 }
