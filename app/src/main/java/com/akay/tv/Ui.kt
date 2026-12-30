@@ -341,6 +341,10 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     val cat = catState.value
 
     fun startPlay(item: Item, url: String, title: String, key: String = item.key, queue: List<QItem> = emptyList()) {
+        if (url.isBlank()) {
+            android.widget.Toast.makeText(ctx, "Bu içerik için oynatma adresi yok", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
         st.addRecent(profile.id, item)
         val liveCats = cat?.cats?.get(Kind.LIVE).orEmpty()
         val radioIds = liveCats.filter { radioRx.containsMatchIn(it.name) }.map { it.id }.toSet()

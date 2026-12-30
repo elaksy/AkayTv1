@@ -308,7 +308,10 @@ class AddonApi(private val a: Account) : MediaApi {
     private fun ep(name: String, def: String): String =
         manifest().obj("endpoints")?.str(name)?.takeIf { it.isNotBlank() } ?: def
 
+    private fun isStremio(): Boolean = manifest().get("catalogs") != null
+
     fun catalog(): Catalog {
+        if (isStremio()) return stremioCatalog()
         val pid = manifest().str("id").ifBlank { a.id }
         val path = ep("catalog", "/catalog/{id}.json").replace("{id}", pid)
         val rootEl = JsonParser.parseString(Http.getCached(base + path, 30 * 60 * 1000L))
@@ -346,6 +349,7 @@ class AddonApi(private val a: Account) : MediaApi {
     }
 
     override fun episodes(seriesId: String): List<Episode> {
+        if (isStremio()) return stremioEpisodes(seriesId)
         val pid = manifest().str("id").ifBlank { a.id }
         val path = ep("episodes", "/episodes/{id}/{seriesId}.json")
             .replace("{id}", pid)
@@ -359,6 +363,64 @@ class AddonApi(private val a: Account) : MediaApi {
                 e.s("url", "link", "stream"), e.s("image", "poster"), e.s("plot", "description")
             )
         }
+    }
+
+    // ---------- Stremio biçimi (catalogs/metas/meta) ----------
+    // Böyle eklentiler yalnızca katalog ve bilgi taşır; oynatma adresi vermez.
+    // Örn: https://katalog.izlelan.com — manifest'te "catalogs" listesi, yanıtlarda "metas".
+
+    private fun stremioKind(t: String): Kind? = when (t.lowercase()) {
+        "movie" -> Kind.MOVIE
+        "series", "tv" -> Kind.SERIES
+        "channel", "live" -> Kind.LIVE
+        else -> null
+    }
+
+    private fun stremioCatalog(): Catalog {
+        val cl = manifest().get("catalogs")?.objs().orEmpty()
+        if (cl.isEmpty()) throw RuntimeException("Eklenti manifestinde katalog tanımı yok")
+        val cats = Kind.values().associateWith { LinkedHashMap<String, Cat>() }
+        val items = Kind.values().associateWith { mutableListOf<Item>() }
+        for (c in cl) {
+            val type = c.str("type"); val id = c.str("id"); val name = c.str("name").ifBlank { id }
+            if (type.isBlank() || id.isBlank()) continue
+            val root = try {
+                JsonParser.parseString(Http.getCached("$base/catalog/${enc(type)}/${enc(id)}.json", 30 * 60 * 1000L))
+            } catch (e: Exception) { continue }  // bozuk/eksik bir katalog diğerlerini etkilemez
+            if (!root.isJsonObject) continue
+            val metas = root.asJsonObject.get("metas")?.objs().orEmpty()
+            metas.groupBy { stremioKind(it.str("type")) }.forEach { (k, ms) ->
+                if (k == null) return@forEach
+                val cid = "$type-$id"
+                cats.getValue(k).getOrPut(cid) { Cat(cid, name) }
+                items.getValue(k).addAll(ms.mapIndexed { i, m ->
+                    Item(
+                        k, m.str("id").ifBlank { "$cid-$i" },
+                        m.str("name").ifBlank { "İsimsiz" },
+                        m.str("poster").ifBlank { m.str("background") }, cid,
+                        rating = m.str("imdbRating").ifBlank { m.str("rating") }
+                    )
+                })
+            }
+        }
+        if (items.values.all { it.isEmpty() })
+            throw RuntimeException("Eklenti kataloglarında içerik bulunamadı")
+        return Catalog(cats.mapValues { it.value.values.toList() }, items.mapValues { it.value.toList() })
+    }
+
+    private fun stremioEpisodes(seriesId: String): List<Episode> {
+        val root = JsonParser.parseString(Http.get("$base/meta/series/${enc(seriesId)}.json"))
+        val meta = (root.obj("meta") ?: root.asJsonObject)
+        val vids = meta.get("videos")?.objs().orEmpty()
+        if (vids.isEmpty()) throw RuntimeException("Bu dizinin bölüm listesi yok")
+        return vids.mapIndexed { i, e ->
+            Episode(
+                e.str("id").ifBlank { "v$i" },
+                e.s("title", "name").ifBlank { "Bölüm ${e.str("season")}x${e.str("episode")}" },
+                e.str("season").toIntOrNull() ?: 1, e.str("episode").toIntOrNull() ?: 0,
+                e.s("url", "link", "stream"), e.str("thumbnail"), e.str("overview").ifBlank { e.str("description") }
+            )
+        }.sortedWith(compareBy({ it.season }, { it.num }))
     }
 }
 
