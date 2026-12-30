@@ -1,3 +1,4 @@
+• Düzeltme: İzleme kaynakları aranırken bellek taşması çökmesi — yanıtlar en çok 2 MB okunur, istekler sabit havuzda işlenir, base64 yerine doğrudan metin aktarılır
 • Yeni: Nuvio biçimli izleme eklentileri — katalog eklentisine kardeş adreste scrapers manifest'i varsa otomatik eklenir; oynatma adresleri scraper'lar cihazda çalıştırılarak bulunur ve kaynak seçimiyle oynatılır (örn. izlelan)
 • Yeni: Eklentiler sekmesinde tüm eklenti içerikleri arasında arama; mikrofonla sesli arama (cihaz destekliyorsa)
 • Yeni: Stremio biçimli eklentiler (manifest'te "catalogs", yanıtlarda "metas") yüklenir; katalog, afiş, kategori ve bölüm listeleri gösterilir (örn. katalog.izlelan.com)

@@ -3,7 +3,6 @@ package com.akay.tv
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import com.google.gson.Gson
@@ -64,11 +63,15 @@ object Nuvio {
     private val bridge = Bridge()
 
     private class Bridge {
-        // WebView'in JS iş parçacığında çağrılır; ağ isteğini ayrı iş parçacığına alır,
+        // İstek başına iş parçacığı açmak (ve her yanıtı belleğe almak) OOM'a yol açıyordu;
+        // sabit havuz + yanıt boyutu sınırı belleği denetim altında tutar.
+        private val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+
+        // WebView'in JS iş parçacığında çağrılır; ağ isteğini havuza alır,
         // yanıtı ana iş parçacığı üzerinden JS'e geri verir.
         @JavascriptInterface
         fun req(id: Int, method: String, url: String, opts: String) {
-            Thread {
+            pool.execute {
                 val out = JsonObject()
                 try {
                     val o = try { JsonParser.parseString(opts).asJsonObject } catch (e: Exception) { JsonObject() }
@@ -88,10 +91,12 @@ object Nuvio {
                     client.newCall(rb.build()).execute().use { r ->
                         val h = JsonObject()
                         r.headers.names().forEach { n -> h.addProperty(n.lowercase(), r.header(n).orEmpty()) }
+                        // Gövde en çok 2 MB okunur; scraper'lar sayfa/JSON okur, dev yanıtlar belleği patlatmasın.
+                        val bodyText = runCatching { r.peekBody(2_000_000L).string() }.getOrElse { "" }
                         out.addProperty("status", r.code)
                         out.addProperty("ok", r.isSuccessful)
                         out.addProperty("url", r.request.url.toString())
-                        out.addProperty("bodyB64", Base64.encodeToString(r.body?.bytes() ?: ByteArray(0), Base64.NO_WRAP))
+                        out.addProperty("body", bodyText)
                         out.add("headers", h)
                     }
                 } catch (e: Exception) {
@@ -101,35 +106,30 @@ object Nuvio {
                 Handler(Looper.getMainLooper()).post {
                     try { view?.evaluateJavascript("window.__akayResolveReq($id,$payload)", null) } catch (e: Exception) { }
                 }
-            }.start()
+            }
         }
     }
 
-    // fetch köprüsü: JS tarafında Promise, ağ tarafında OkHttp. Yanıtlar base64 gövdeyle gelir.
+    // fetch köprüsü: JS tarafında Promise, ağ tarafında OkHttp. Yanıtlar metin olarak gelir (base64 yok:
+    // gereksiz kopyaları ve TextDecoder bağımlılığını önler).
     private val BRIDGE_JS = """
         (function(){
           window.__akayScrapers = [];
           window.__akayDone = null;
           window.__akayReqSeq = 0;
           var pend = {};
-          function b64ToUtf8(b64){
-            if(b64==null||b64==="") return "";
-            var bin = atob(b64);
-            var bytes = new Uint8Array(bin.length);
-            for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
-            return new TextDecoder("utf-8").decode(bytes);
-          }
           function makeResp(r){
             var hd = r.headers||{};
+            var body = r.body||"";
             return {
               ok: !!r.ok, status: r.status||200, statusText:"", url: r.url||"",
               redirected:false, type:"basic",
               headers:{ get: function(n){ var v=hd[String(n).toLowerCase()]; return v==null?null:String(v); },
                         forEach: function(fn){ for(var k in hd) fn(hd[k], k); } },
-              text: function(){ return Promise.resolve(b64ToUtf8(r.bodyB64)); },
-              json: function(){ return Promise.resolve(JSON.parse(b64ToUtf8(r.bodyB64)||"null")); },
-              arrayBuffer: function(){ var b=b64ToUtf8(r.bodyB64); var u=new Uint8Array(b.length); for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i); return Promise.resolve(u.buffer); },
-              blob: function(){ var b=b64ToUtf8(r.bodyB64); var u=new Uint8Array(b.length); for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i); return Promise.resolve(new Blob([u])); }
+              text: function(){ return Promise.resolve(body); },
+              json: function(){ return Promise.resolve(JSON.parse(body||"null")); },
+              arrayBuffer: function(){ var u=new Uint8Array(body.length); for(var i=0;i<body.length;i++)u[i]=body.charCodeAt(i); return Promise.resolve(u.buffer); },
+              blob: function(){ var u=new Uint8Array(body.length); for(var i=0;i<body.length;i++)u[i]=body.charCodeAt(i); return Promise.resolve(new Blob([u])); }
             };
           }
           window.__akayResolveReq = function(id, r){
