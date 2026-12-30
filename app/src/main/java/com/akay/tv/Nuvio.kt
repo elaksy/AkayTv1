@@ -38,7 +38,24 @@ object Nuvio {
     private var view: WebView? = null
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS).readTimeout(18, TimeUnit.SECONDS)
-        .followRedirects(true).followSslRedirects(true).build()
+        .followRedirects(true).followSslRedirects(true)
+        .cookieJar(MemCookieJar()).build()
+
+    // Bazı siteler oturum çerezi ister; scraper istekleri arasında bellekte tutulur.
+    private class MemCookieJar : okhttp3.CookieJar {
+        private val store = java.util.concurrent.ConcurrentHashMap<String, MutableList<okhttp3.Cookie>>()
+        override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) {
+            val list = store.getOrPut(url.host) { java.util.Collections.synchronizedList(mutableListOf()) }
+            kotlin.synchronized(list) {
+                cookies.forEach { c ->
+                    list.removeAll { it.name() == c.name() && it.path() == c.path() }
+                    list.add(c)
+                }
+            }
+        }
+        override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> =
+            store[url.host]?.toList()?.filter { it.matches(url) } ?: emptyList()
+    }
 
     private val bridge = Bridge()
 
