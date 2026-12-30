@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -21,8 +22,11 @@ import java.util.LinkedHashSet
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
-/** Bir Nuvio scraper'ının bulduğu akış: adres + sunucunun istediği başlıklar. */
-data class NuvioStream(val name: String, val url: String, val quality: String, val headers: Map<String, String>) {
+/** Bir scraper'ın bulduğu altyazı dosyası: VTT/SRT bağlantısı, dil kodu ve görünen adı. */
+data class NuvioSub(val url: String, val lang: String = "", val label: String = "")
+
+/** Bir Nuvio scraper'ının bulduğu akış: adres + sunucunun istediği başlıklar + altyazılar. */
+data class NuvioStream(val name: String, val url: String, val quality: String, val headers: Map<String, String>, val subtitles: List<NuvioSub> = emptyList()) {
     /** Oynatıcının anladığı Kodi biçimi: "adres|Referer=X&User-Agent=Y" */
     fun toRaw(): String = if (headers.isEmpty()) url else url + "|" + headers.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
 }
@@ -170,6 +174,14 @@ object Nuvio {
             v
         } catch (e: Exception) { null }
     }
+
+    /** Scraper'ın çalışırken biriktirdiği çerezleri "Cookie" başlığı biçiminde döndürür;
+     *  bazı sağlayıcılar akış adresini yalnızca o oturum çereziyle açar. */
+    fun cookiesFor(url: String): String? = try {
+        val h = url.toHttpUrlOrNull() ?: return null
+        val list = client.cookieJar.loadForRequest(h)
+        if (list.isEmpty()) null else list.joinToString("; ") { "${it.name}=${it.value}" }
+    } catch (e: Exception) { null }
 
     /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar.
      *  [base], içeriğin geldiği katalog eklentisinin adresidir: güncellemeden önce kurulan katalogların

@@ -90,8 +90,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** Sıradaki kanal / bölüm listesindeki bir öğe. */
-data class QItem(val title: String, val url: String, val key: String, val epgId: String? = null, val image: String = "", val cat: String = "")
+/** Sıradaki kanal / bölüm listesindeki bir öğe. [subs], eklenti sağlayıcısının bulduğu altyazı dosyalarıdır. */
+data class QItem(val title: String, val url: String, val key: String, val epgId: String? = null, val image: String = "", val cat: String = "", val subs: List<NuvioSub> = emptyList())
 
 data class PlayReq(
     val title: String, val url: String, val key: String, val live: Boolean,
@@ -408,18 +408,39 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
                 ?: httpF.setUserAgent(activeUa.ifBlank { plan?.ua?.takeIf { it.isNotBlank() } ?: uaList[0] })
         }
         val b = MediaItem.Builder().setUri(cleanUrl)
-        val sub = extSub?.let { shiftedSubtitle(ctx, it, subShift) }
-        if (!forCast && sub != null && q.key == cur.key) {
-            val nm = (sub.lastPathSegment ?: "").substringBefore('?').lowercase()
-            val mt = when {
-                nm.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-                nm.endsWith(".ass") || nm.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-                nm.endsWith(".ttml") || nm.endsWith(".xml") || nm.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
-                else -> MimeTypes.APPLICATION_SUBRIP
+        if (!forCast && q.key == cur.key) {
+            // Altyazılar: önce kullanıcının yüklediği dosya, sonra sağlayıcının bulduğu VTT/SRT bağlantıları.
+            // Sağlayıcı altyazıları da akışla aynı başlıkları (Referer vb.) isteyebilir.
+            val confs = mutableListOf<MediaItem.SubtitleConfiguration>()
+            val sub = extSub?.let { shiftedSubtitle(ctx, it, subShift) }
+            if (sub != null) {
+                val nm = (sub.lastPathSegment ?: "").substringBefore('?').lowercase()
+                val mt = when {
+                    nm.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+                    nm.endsWith(".ass") || nm.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+                    nm.endsWith(".ttml") || nm.endsWith(".xml") || nm.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+                    else -> MimeTypes.APPLICATION_SUBRIP
+                }
+                confs += MediaItem.SubtitleConfiguration.Builder(sub).setMimeType(mt).setLanguage("tr")
+                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
             }
-            b.setSubtitleConfigurations(listOf(
-                MediaItem.SubtitleConfiguration.Builder(sub).setMimeType(mt).setLanguage("tr")
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()))
+            q.subs.forEach { s ->
+                runCatching {
+                    val nm = s.url.substringBefore('?').lowercase()
+                    val mt = when {
+                        nm.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+                        nm.endsWith(".ass") || nm.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+                        nm.endsWith(".ttml") || nm.endsWith(".xml") || nm.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+                        else -> MimeTypes.APPLICATION_SUBRIP
+                    }
+                    val cb = MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mt)
+                        .setLanguage(s.lang.ifBlank { "und" })
+                    if (s.label.isNotBlank()) cb.setLabel(s.label)
+                    if (hdrs.isNotEmpty()) cb.setHttpRequestHeaders(hdrs)
+                    confs += cb.setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+                }
+            }
+            if (confs.isNotEmpty()) b.setSubtitleConfigurations(confs)
         }
         if (forCast) {
             val path = cleanUrl.substringBefore('?').lowercase()
@@ -435,8 +456,31 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
     }
     fun loadItem(q: QItem) {
         if (!live) st.setProgress(pid, cur.key, active.currentPosition)
+        // Eklenti katalogları yalnızca bilgi taşır: bölüm adresleri boş olabilir. O zaman önce
+        // Nuvio sağlayıcılarından bu bölümün oynatma adresi aranır.
+        if (q.url.isBlank() && !live && api is AddonApi) {
+            val vid = if (q.key.startsWith("EP:")) q.key.removePrefix("EP:") else q.key
+            cur = q; err = null
+            if (vid.isBlank()) { err = "Bu bölüm için oynatma adresi yok"; errTick++; return }
+            buffering = true
+            hud = "İzleme kaynakları aranıyor…"
+            resolveScope.launch {
+                val res = try {
+                    withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, "series", (api as AddonApi).base) }
+                } catch (e: kotlinx.coroutines.cancellation.CancellationException) { throw e }
+                catch (e: Exception) { NuvioResult(emptyList(), "hata: ${e.message}") }
+                val s = res.streams.firstOrNull()
+                if (s == null) {
+                    buffering = false; hud = ""
+                    err = "Bu bölüm için oynatma adresi bulunamadı." + (res.note.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: "")
+                    errTick++
+                } else loadItem(q.copy(url = s.toRaw(), subs = s.subtitles))
+            }
+            return
+        }
         Diag.log("oynatıcı", "kaynak açılıyor ${Diag.safe(q.url)}")
         cur = q; err = null; probeInfo = ""; streamInfo = null; retry = 0; attempt = 0; activeUa = ""
+        buffering = true
         val generation = ++resolveGeneration
         resolveScope.launch {
             if (generation != resolveGeneration) return@launch
@@ -505,6 +549,7 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
                     activeUa = uaList[attempt.coerceIn(0, uaList.lastIndex)]
                     fmtTick++; return
                 }
+                buffering = false
                 err = errText(error); behind = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW; errTick++ }
         }
     }
@@ -1176,12 +1221,20 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             "sub" -> {
                 title = "Altyazı"
                 val off = exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
+                val seen = mutableSetOf<String>()
                 items = listOf(Opt("Kapalı", off) { setText(false) }) +
-                    tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.map { g ->
-                        Opt(trackLabel(g.getTrackFormat(0), 0), g.isSelected && !off) {
-                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+                    tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }.flatMap { g ->
+                        // Bir grupta birden çok dil olabilir (örn. gömülü İngilizce+Türkçe); hepsini listele.
+                        (0 until g.length).mapNotNull { i ->
+                            if (!g.isTrackSupported(i)) return@mapNotNull null
+                            val f = g.getTrackFormat(i)
+                            val lbl = trackLabel(f, i)
+                            if (!seen.add((f.language.orEmpty()) + "|" + lbl)) return@mapNotNull null
+                            Opt(lbl, g.isTrackSelected(i) && !off) {
+                                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, listOf(i))).build()
+                            }
                         }
                     } +
                     (if (live) emptyList() else listOf(

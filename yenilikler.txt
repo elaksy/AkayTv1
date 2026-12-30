@@ -1,3 +1,7 @@
+• Yeni: Sağlayıcının bulduğu altyazılar (Türkçe dahil) oynatıcıya eklenir; altyazı listesi gruptaki tüm dilleri gösterir
+• Düzeltme: Dizi bölümlerinde kaynak seçilmesine rağmen oynatmanın başlamaması — bölüm adresleri de eklentilerden bulunur; sağlayıcı oturum çerezleri akışa eklenir
+• Yeni: İzleme kaynağı aranırken "aranıyor" penceresi; oynatıcıda yükleme göstergesi
+• Yeni: Eklenti aramasında mikrofon her zaman arama çubuğunun sonunda görünür
 • İyileştirme: İzleme kaynakları daha hızlı gelir — ilk akış bulunur bulunmaz beklenmez, her sağlayıcı 15 sn ile sınırlanır, istek havuzu genişletildi
 • Düzeltme: İzleme kaynakları aranırken bellek taşması çökmesi — yanıtlar en çok 2 MB okunur, istekler sabit havuzda işlenir, base64 yerine doğrudan metin aktarılır
 • Yeni: Nuvio biçimli izleme eklentileri — katalog eklentisine kardeş adreste scrapers manifest'i varsa otomatik eklenir; oynatma adresleri scraper'lar cihazda çalıştırılarak bulunur ve kaynak seçimiyle oynatılır (örn. izlelan)

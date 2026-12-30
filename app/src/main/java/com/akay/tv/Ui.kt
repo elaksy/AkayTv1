@@ -349,7 +349,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     }
     val cat = catState.value
 
-    fun startPlay(item: Item, url: String, title: String, key: String = item.key, queue: List<QItem> = emptyList()) {
+    fun startPlay(item: Item, url: String, title: String, key: String = item.key, queue: List<QItem> = emptyList(), subs: List<NuvioSub> = emptyList()) {
         if (url.isBlank()) {
             // Stremio katalogları yalnızca bilgi taşır; oynatma adresini Nuvio biçimli eklentiler bulur.
             // Bölümlerde anahtar "EP:..." biçimindedir ve içindeki kimlik sezon/bölüm bilgisini de taşır.
@@ -371,7 +371,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                     if (res.streams.isEmpty()) {
                         pickNote = "Bu içerik için oynatma adresi bulunamadı.\n\n" + res.note.ifBlank { "bilinmeyen neden" }
                     } else if (res.streams.size == 1) {
-                        startPlay(item, res.streams[0].toRaw(), title, key, queue)
+                        startPlay(item, res.streams[0].toRaw(), title, key, queue, res.streams[0].subtitles)
                     } else {
                         streamPick = StreamPick(item, title, key, queue, res.streams)
                     }
@@ -389,7 +389,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
             // Tüm canlı kanallar (aynı tür: TV ya da radyo); oynatıcıda kategoriye göre süzülür
             cat?.items?.get(Kind.LIVE).orEmpty().filter { (it.catId in radioIds) == isRadio }.take(3000)
                 .map { QItem(it.title, it.url, it.key, if (apis[it.acc] != null) it.id else null, it.image, it.catId) }
-        } else queue
+        } else queue.map { if (it.key == key && it.url.isBlank()) it.copy(url = url, subs = subs) else it }
         val used = q.map { it.cat }.toSet()
         val pcats = if (item.kind == Kind.LIVE && queue.isEmpty()) liveCats.filter { it.id in used }.map { it.id to it.name } else emptyList()
         playApi = apis[item.acc]
@@ -409,7 +409,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                     pk.streams.forEach { s ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg)
-                                .clickable { streamPick = null; startPlay(pk.item, s.toRaw(), pk.title, pk.key, pk.queue) }.padding(10.dp),
+                                .clickable { streamPick = null; startPlay(pk.item, s.toRaw(), pk.title, pk.key, pk.queue, s.subtitles) }.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("▶", fontSize = 14.sp)
@@ -435,6 +435,19 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                 }
             },
             confirmButton = { TextButton({ pickNote = null }) { Text("Tamam") } }
+        )
+    }
+    if (pickBusy) {
+        AlertDialog(
+            onDismissRequest = { },
+            title = { Text("İzleme kaynakları aranıyor…") },
+            text = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    CircularProgressIndicator(color = Violet, modifier = Modifier.size(28.dp))
+                    Text("Kaynaklar taranıyor, lütfen bekleyin", fontSize = 14.sp)
+                }
+            },
+            confirmButton = { }
         )
     }
     when {

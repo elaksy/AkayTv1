@@ -181,20 +181,20 @@ private fun AddonTile(m: Item, onClick: () -> Unit) {
     }
 }
 
-/** Eklenti içeriklerinde arama çubuğu: yazıyla ve (varsa) mikrofonla. */
+/** Eklenti içeriklerinde arama çubuğu: yazıyla ve mikrofonla (diğer arama bölümleriyle aynı biçimde). */
 @Composable
 private fun AddonSearchBar(query: String, onQuery: (String) -> Unit, voiceOk: Boolean, onVoice: () -> Unit) {
+    val vctx = LocalContext.current
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(
             query, onQuery, Modifier.weight(1f), singleLine = true,
             placeholder = { Text("Eklentilerde ara…", fontSize = 14.sp) },
-            trailingIcon = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (query.isNotEmpty()) TextButton(onClick = { onQuery("") }) { Text("✕") }
-                    if (voiceOk) TextButton(onClick = onVoice) { Text("🎤", fontSize = 16.sp) }
-                }
-            },
+            trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { onQuery("") }) { Text("✕") } },
             shape = RoundedCornerShape(14.dp)
         )
+        Text("🎤", Modifier.padding(start = 6.dp).clip(RoundedCornerShape(12.dp)).tvFocus(12.dp).clickable {
+            if (voiceOk) onVoice()
+            else android.widget.Toast.makeText(vctx, "Sesli arama bu cihazda desteklenmiyor", android.widget.Toast.LENGTH_SHORT).show()
+        }.padding(horizontal = 8.dp, vertical = 10.dp), fontSize = 18.sp)
     }
 }

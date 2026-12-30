@@ -451,12 +451,23 @@ class AddonApi(private val a: Account) : MediaApi {
         val streams = raws.mapNotNull { r ->
             val url = r.str("url").ifBlank { r.str("link") }
             if (url.isBlank()) return@mapNotNull null
-            val hdrs = r.obj("headers")?.entrySet().orEmpty()
+            val hdrs = (r.obj("headers")?.entrySet().orEmpty()
                 .associate { (k, v) -> k to (try { v?.asString ?: "" } catch (e: Exception) { "" }) }
-                .filterValues { it.isNotBlank() }
+                .filterValues { it.isNotBlank() }).toMutableMap()
+            // Sağlayıcı oturumu çerez isteyebilir; scraper'ın biriktirdiği çerezler akışa eklenir.
+            Nuvio.cookiesFor(url)?.takeIf { it.isNotBlank() }?.let { hdrs["Cookie"] = it }
+            val subs = r.get("subtitles")?.objs().orEmpty().mapNotNull { so ->
+                val u = so.str("url").ifBlank { so.str("link") }
+                if (u.isBlank()) return@mapNotNull null
+                NuvioSub(
+                    u,
+                    so.str("lang").ifBlank { so.str("langCode").ifBlank { so.str("language") } },
+                    so.str("label").ifBlank { so.str("name").ifBlank { so.str("title") } }
+                )
+            }.distinctBy { it.url }
             NuvioStream(
                 r.str("title").ifBlank { r.str("name").ifBlank { r.str("quality").ifBlank { "Kaynak" } } },
-                url, r.str("quality"), hdrs
+                url, r.str("quality"), hdrs, subs
             )
         }
         return streams to (if (streams.isEmpty()) note.ifBlank { "sağlayıcılar akış bulamadı" } else "")
