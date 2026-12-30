@@ -64,8 +64,9 @@ object Nuvio {
 
     private class Bridge {
         // İstek başına iş parçacığı açmak (ve her yanıtı belleğe almak) OOM'a yol açıyordu;
-        // sabit havuz + yanıt boyutu sınırı belleği denetim altında tutar.
-        private val pool = java.util.concurrent.Executors.newFixedThreadPool(8)
+        // sabit havuz + yanıt boyutu sınırı belleği denetim altında tutar. 16 iş parçacığı
+        // 15 sağlayıcının isteklerinin kuyrukta bekleyip yavaşlamasını önler.
+        private val pool = java.util.concurrent.Executors.newFixedThreadPool(16)
 
         // WebView'in JS iş parçacığında çağrılır; ağ isteğini havuza alır,
         // yanıtı ana iş parçacığı üzerinden JS'e geri verir.
@@ -235,9 +236,19 @@ object Nuvio {
                 val jsVid = g.toJson(vid); val jsType = g.toJson(type)
                 val run = ++runId
                 v.evaluateJavascript("window.__akayRun=$run;", null)
-                val call = "Promise.all(window.__akayScrapers.map(function(f){ return Promise.resolve().then(function(){ return f($jsVid,$jsType,0,0); })" +
-                    ".then(function(r){ return Array.isArray(r)?r:[]; }).catch(function(e){ return []; }); }))" +
-                    ".then(function(all){ if(window.__akayRun===$run){ var flat=[]; var withStreams=0; all.forEach(function(a){ if(a.length>0) withStreams++; flat=flat.concat(a); }); window.__akayStats={total:all.length, withStreams:withStreams}; window.__akayDone=JSON.stringify(flat); } });"
+                // Tüm sağlayıcıların bitmesi beklenmez: ilk akışlar bulunduktan 6 sn sonra
+                // sonuçlar alınır; her sağlayıcı da 15 sn ile sınırlanır. Böylece bekleme
+                // "en yavaş sağlayıcı" kadar değil, "ilk sonuç" kadar olur.
+                val call = "(function(){ var N=$run; var n=window.__akayScrapers.length; var flat=[]; var seen=0; var withS=0; var foundAt=0; var finished=false;" +
+                    "function finish(){ if(finished||window.__akayRun!==N) return; finished=true; window.__akayStats={total:n,withStreams:withS}; window.__akayDone=JSON.stringify(flat); }" +
+                    "function one(f){ return new Promise(function(res){ var done=false; var t=setTimeout(function(){ if(!done){done=true; res([]);} },15000);" +
+                    "Promise.resolve().then(function(){ return f($jsVid,$jsType,0,0); }).then(function(r){ if(!done){done=true; clearTimeout(t); res(Array.isArray(r)?r:[]);} })" +
+                    ".catch(function(){ if(!done){done=true; clearTimeout(t); res([]);} }); }); }" +
+                    "window.__akayScrapers.forEach(function(f){ one(f).then(function(r){ if(window.__akayRun!==N||finished) return;" +
+                    "if(r.length>0){ if(foundAt===0) foundAt=Date.now(); withS++; } flat=flat.concat(r); seen++;" +
+                    "var allDone=seen===n; var grace=foundAt>0&&(Date.now()-foundAt)>=6000;" +
+                    "if(allDone||grace) finish(); }); });" +
+                    "})();"
                 v.evaluateJavascript(call, null)
                 val raw = withTimeoutOrNull(60000) { awaitDone(v) }
                 if (raw == null) return@withContext emptyList<JsonObject>() to "zaman aşımı (${scripts.size} sağlayıcı, 60 sn)"
