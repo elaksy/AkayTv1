@@ -387,7 +387,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                         2 -> ContentScreen(Kind.MOVIE, cat!!, st, profile, false, { apis[it.acc] }, ::open)
                         3 -> ContentScreen(Kind.SERIES, cat!!, st, profile, false, { apis[it.acc] }, ::open)
                         4 -> ContentScreen(Kind.LIVE, cat!!, st, profile, true, { apis[it.acc] }, ::open)
-                        6 -> AddonsScreen()
+                        6 -> AddonsScreen(st) { reload++ }
                         else -> SettingsScreen(st, profile, cat, onSwitch) { reload++ }
                     }
                 }

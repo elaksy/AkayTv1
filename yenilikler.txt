@@ -1,2 +1,4 @@
+• Yeni: Eklentiler sekmesi — URL ile JSON API eklentisi kur, aç/kapat ve kaldır
+• Yeni: Eklenti içerikleri Canlı TV, Film ve Dizi bölümlerine otomatik eklenir (cihazda kod çalıştırılmaz)
 • Yeni: Ayarlar düğmesi (ikon + yazı) profil resminin yanında
-• Yeni: Alt çubukta Ayarlar yerine Eklentiler sekmesi (içi şimdilik boş)
+• Yeni: Alt çubukta Ayarlar yerine Eklentiler sekmesi
