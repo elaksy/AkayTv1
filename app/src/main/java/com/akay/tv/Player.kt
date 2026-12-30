@@ -436,7 +436,8 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
                     val cb = MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mt)
                         .setLanguage(s.lang.ifBlank { "und" })
                     if (s.label.isNotBlank()) cb.setLabel(s.label)
-                    if (hdrs.isNotEmpty()) cb.setHttpRequestHeaders(hdrs)
+                    // Akışın Referer/User-Agent vb. başlıkları mi() içinde veri kaynağına
+                    // zaten uygulanır; altyazı istekleri de aynı kaynaktan gider.
                     confs += cb.setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
                 }
             }
@@ -467,7 +468,7 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             resolveScope.launch {
                 val res = try {
                     withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, "series", (api as AddonApi).base) }
-                } catch (e: kotlinx.coroutines.cancellation.CancellationException) { throw e }
+                } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
                 catch (e: Exception) { NuvioResult(emptyList(), "hata: ${e.message}") }
                 val s = res.streams.firstOrNull()
                 if (s == null) {
