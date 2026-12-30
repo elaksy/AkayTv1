@@ -6,7 +6,6 @@ import android.util.Base64
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -462,7 +461,12 @@ class AddonApi(private val a: Account) : MediaApi {
     companion object {
         /** "katalog.ornek.com" adresinin "ornek.com" kardeşinde scraper manifest'i varsa adresini döndürür. */
         fun siblingPlugin(base: String): String? {
-            val host = try { base.toHttpUrlOrNull()?.host ?: return null } catch (e: Exception) { return null }
+            val host = base.trim().trimEnd('/')
+                .substringAfter("://", "")
+                .substringBefore('/')
+                .substringBefore('?')
+                .substringBefore(':')
+            if (host.isBlank() || !host.contains('.')) return null
             val parts = host.split('.')
             if (parts.size < 3) return null
             val cand = "https://" + parts.drop(1).joinToString(".")
