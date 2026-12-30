@@ -359,14 +359,21 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                 scope.launch {
                     val type = if (item.kind == Kind.SERIES) "series" else "movie"
                     val addonBase = (apis[item.acc] as? AddonApi)?.base.orEmpty()
-                    val found = withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, type, addonBase) }
+                    val res = try {
+                        withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, type, addonBase) }
+                    } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        NuvioResult(emptyList(), "hata: ${e.message}")
+                    }
                     pickBusy = false
-                    if (found.isEmpty()) {
-                        android.widget.Toast.makeText(ctx, "Bu içerik için oynatma adresi bulunamadı", android.widget.Toast.LENGTH_LONG).show()
-                    } else if (found.size == 1) {
-                        startPlay(item, found[0].toRaw(), title, key, queue)
+                    if (res.streams.isEmpty()) {
+                        val msg = "Bu içerik için oynatma adresi bulunamadı" + if (res.note.isNotBlank()) "\n${res.note}" else ""
+                        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+                    } else if (res.streams.size == 1) {
+                        startPlay(item, res.streams[0].toRaw(), title, key, queue)
                     } else {
-                        streamPick = StreamPick(item, title, key, queue, found)
+                        streamPick = StreamPick(item, title, key, queue, res.streams)
                     }
                 }
                 return

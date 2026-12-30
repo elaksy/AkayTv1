@@ -440,12 +440,14 @@ class AddonApi(private val a: Account) : MediaApi {
             .map { "$base/" + it.trimStart('/') }
     }
 
-    /** Tüm etkin scraper'ları çalıştırıp buldukları akışları döndürür (kalite sıralı değil, ham liste). */
-    suspend fun nuvioStreams(ctx: android.content.Context, vid: String, type: String): List<NuvioStream> {
-        val scripts = withContext(Dispatchers.IO) { scraperUrls().map { Http.getCached(it, 24 * 60 * 60 * 1000L) } }
-        if (scripts.isEmpty()) return emptyList()
-        val raws = Nuvio.scrape(ctx, scripts, vid, type)
-        return raws.mapNotNull { r ->
+    /** Tüm etkin scraper'ları çalıştırıp buldukları akışları döndürür; ikinci değer başarısızlık nedenidir. */
+    suspend fun nuvioStreams(ctx: android.content.Context, vid: String, type: String): Pair<List<NuvioStream>, String> {
+        val scripts = withContext(Dispatchers.IO) {
+            scraperUrls().mapNotNull { runCatching { Http.getCached(it, 24 * 60 * 60 * 1000L) }.getOrNull() }
+        }
+        if (scripts.isEmpty()) return emptyList<NuvioStream>() to "sağlayıcı betikleri indirilemedi"
+        val (raws, note) = Nuvio.scrape(ctx, scripts, vid, type)
+        val streams = raws.mapNotNull { r ->
             val url = r.str("url").ifBlank { r.str("link") }
             if (url.isBlank()) return@mapNotNull null
             val hdrs = r.obj("headers")?.entrySet().orEmpty()
@@ -456,6 +458,7 @@ class AddonApi(private val a: Account) : MediaApi {
                 url, r.str("quality"), hdrs
             )
         }
+        return streams to (if (streams.isEmpty()) note.ifBlank { "sağlayıcılar akış bulamadı" } else "")
     }
 
     companion object {

@@ -28,6 +28,9 @@ data class NuvioStream(val name: String, val url: String, val quality: String, v
     fun toRaw(): String = if (headers.isEmpty()) url else url + "|" + headers.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
 }
 
+/** resolve() sonucu: bulunan akışlar; akış yoksa nedenin kısa açıklaması (not). */
+data class NuvioResult(val streams: List<NuvioStream>, val note: String = "")
+
 /**
  * Nuvio biçimli eklentilerin scraper JS'lerini gizli bir WebView'de çalıştırır.
  * Sağlayıcılar yalnızca `fetch` kullanır; fetch, OkHttp'e köprülenir (CORS yok),
@@ -36,6 +39,7 @@ data class NuvioStream(val name: String, val url: String, val quality: String, v
 object Nuvio {
 
     private var view: WebView? = null
+    private var runId = 0
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS).readTimeout(18, TimeUnit.SECONDS)
         .followRedirects(true).followSslRedirects(true)
@@ -153,6 +157,7 @@ object Nuvio {
     private fun ensure(ctx: Context): WebView? {
         view?.let { return it }
         return try {
+            if (android.os.Build.VERSION.SDK_INT >= 26 && WebView.getCurrentWebViewPackage() == null) return null
             val v = WebView(ctx.applicationContext)
             v.settings.javaScriptEnabled = true
             v.settings.domStorageEnabled = true
@@ -166,16 +171,23 @@ object Nuvio {
     /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar.
      *  [base], içeriğin geldiği katalog eklentisinin adresidir: güncellemeden önce kurulan katalogların
      *  kardeş izleme eklentisi hesabı bulunmayabilir; o zaman kardeş adres geçici olarak kullanılır. */
-    suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String, base: String = ""): List<NuvioStream> {
+    suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String, base: String = ""): NuvioResult {
         val plugins = st.accounts.filter { it.type == "addon" && st.prefs.bool("accOn_${it.id}", true) }
             .filter { runCatching { AddonApi(it).isPlugin() }.getOrDefault(false) }
         val extra = if (base.isNotBlank()) AddonApi.siblingPlugin(base)?.takeIf { cand ->
             plugins.none { it.url.trim().trimEnd('/') == cand.trim().trimEnd('/') }
         }?.let { Account("tmp-" + java.util.UUID.randomUUID().toString(), "İzleme eklentisi", "addon", url = it) } else null
-        if (plugins.isEmpty() && extra == null) return emptyList()
-        val all = (plugins + listOfNotNull(extra)).flatMap { p -> runCatching { AddonApi(p).nuvioStreams(ctx, vid, type) }.getOrDefault(emptyList()) }
+        if (plugins.isEmpty() && extra == null) return NuvioResult(emptyList(), "izleme eklentisi bulunamadı")
+        val notes = LinkedHashSet<String>()
+        val all = (plugins + listOfNotNull(extra)).flatMap { p ->
+            val (list, note) = runCatching { AddonApi(p).nuvioStreams(ctx, vid, type) }
+                .getOrElse { emptyList<NuvioStream>() to (it.message ?: "hata") }
+            if (note.isNotBlank()) notes.add("${p.name}: $note")
+            list
+        }
         val seen = LinkedHashSet<String>()
-        return all.filter { seen.add(it.url) }.sortedByDescending { qualityScore(it.quality) }
+        val streams = all.filter { seen.add(it.url) }.sortedByDescending { qualityScore(it.quality) }
+        return NuvioResult(streams, if (streams.isEmpty()) notes.joinToString(" · ") else "")
     }
 
     private fun qualityScore(q: String): Int {
@@ -190,34 +202,46 @@ object Nuvio {
         }
     }
 
-    /** Verilen scraper betiklerini çalıştırır; getStreams(id, type, season, episode) sonuçlarını birleştirir. */
-    suspend fun scrape(ctx: Context, scripts: List<String>, vid: String, type: String): List<JsonObject> {
-        if (scripts.isEmpty()) return emptyList()
+    /** evaluateJavascript'in geri çağrısını bekleyen sarmalayıcı (sıralı çalıştırma için). */
+    private suspend fun evalJs(v: WebView, js: String): String = suspendCancellableCoroutine { cont ->
+        try { v.evaluateJavascript(js) { res -> if (cont.isActive) cont.resume(res ?: "null") } }
+        catch (e: Exception) { if (cont.isActive) cont.resume("null") }
+    }
+
+    /** Verilen scraper betiklerini çalıştırır; getStreams(id, type, season, episode) sonuçlarını birleştirir.
+     *  İkinci dönüş değeri, sonuç alınamadığında nedenin açıklamasıdır. */
+    suspend fun scrape(ctx: Context, scripts: List<String>, vid: String, type: String): Pair<List<JsonObject>, String> {
+        if (scripts.isEmpty()) return emptyList<JsonObject>() to "sağlayıcı betikleri alınamadı"
         return withContext(Dispatchers.Main) {
-            val v = ensure(ctx) ?: return@withContext emptyList()
+            val v = ensure(ctx) ?: return@withContext emptyList<JsonObject>() to "WebView kullanılamıyor"
             try {
                 v.evaluateJavascript(BRIDGE_JS, null)
                 v.evaluateJavascript("window.__akayScrapers.length=0; window.__akayDone=null; window.__akayReqSeq=0;", null)
                 val g = Gson()
                 for (s in scripts) {
                     val js = g.toJson(s)
-                    // Her betik globalThis.getStreams tanımlar; alıp silerek sonraki betiğin üzerine yazmasını önle.
-                    v.evaluateJavascript(
-                        "(function(){var __f=null;try{ eval($js); __f=(typeof globalThis!=='undefined')?globalThis.getStreams:null; }catch(e){ __f=null; }" +
-                            "if(typeof __f==='function'){ window.__akayScrapers.push(__f); } try{ delete globalThis.getStreams; }catch(e){} })();",
-                        null
-                    )
+                    // Her betik globalThis.getStreams tanımlar; yakalayıp silerek sonraki betiğin üzerine yazmasını önle.
+                    evalJs(v, "(function(){try{ eval($js); if(typeof globalThis!=='undefined'&&typeof globalThis.getStreams==='function'){ window.__akayScrapers.push(globalThis.getStreams); } }catch(e){} try{ delete globalThis.getStreams; }catch(e){} return 0;})()")
                 }
+                val loaded = (evalJs(v, "window.__akayScrapers.length").trim().toIntOrNull() ?: 0)
+                if (loaded == 0) return@withContext emptyList<JsonObject>() to "sağlayıcı betikleri çalıştırılamadı"
                 val jsVid = g.toJson(vid); val jsType = g.toJson(type)
+                val run = ++runId
+                v.evaluateJavascript("window.__akayRun=$run;", null)
                 val call = "Promise.all(window.__akayScrapers.map(function(f){ return Promise.resolve().then(function(){ return f($jsVid,$jsType,0,0); })" +
                     ".then(function(r){ return Array.isArray(r)?r:[]; }).catch(function(e){ return []; }); }))" +
-                    ".then(function(all){ var flat=[]; all.forEach(function(a){ flat=flat.concat(a); }); window.__akayDone=JSON.stringify(flat); });"
+                    ".then(function(all){ if(window.__akayRun===$run){ var flat=[]; all.forEach(function(a){ flat=flat.concat(a); }); window.__akayDone=JSON.stringify(flat); } });"
                 v.evaluateJavascript(call, null)
-                val raw = withTimeoutOrNull(60000) { awaitDone(v) } ?: "[]"
+                val raw = withTimeoutOrNull(60000) { awaitDone(v) }
+                if (raw == null) return@withContext emptyList<JsonObject>() to "sağlayıcılar zaman aşımına uğradı"
                 try {
-                    JsonParser.parseString(raw).asJsonArray.mapNotNull { it.takeIf { x -> x.isJsonObject }?.asJsonObject }
-                } catch (e: Exception) { emptyList() }
-            } catch (e: Exception) { emptyList() }
+                    JsonParser.parseString(raw).asJsonArray.mapNotNull { it.takeIf { x -> x.isJsonObject }?.asJsonObject } to ""
+                } catch (e: Exception) {
+                    emptyList<JsonObject>() to "sonuç okunamadı"
+                }
+            } catch (e: Exception) {
+                emptyList<JsonObject>() to (e.message ?: "beklenmeyen hata")
+            }
         }
     }
 
