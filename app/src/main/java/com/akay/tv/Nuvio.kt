@@ -163,12 +163,17 @@ object Nuvio {
         } catch (e: Exception) { null }
     }
 
-    /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar. */
-    suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String): List<NuvioStream> {
+    /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar.
+     *  [base], içeriğin geldiği katalog eklentisinin adresidir: güncellemeden önce kurulan katalogların
+     *  kardeş izleme eklentisi hesabı bulunmayabilir; o zaman kardeş adres geçici olarak kullanılır. */
+    suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String, base: String = ""): List<NuvioStream> {
         val plugins = st.accounts.filter { it.type == "addon" && st.prefs.bool("accOn_${it.id}", true) }
             .filter { runCatching { AddonApi(it).isPlugin() }.getOrDefault(false) }
-        if (plugins.isEmpty()) return emptyList()
-        val all = plugins.flatMap { p -> runCatching { AddonApi(p).nuvioStreams(ctx, vid, type) }.getOrDefault(emptyList()) }
+        val extra = if (base.isNotBlank()) AddonApi.siblingPlugin(base)?.takeIf { cand ->
+            plugins.none { it.url.trim().trimEnd('/') == cand.trim().trimEnd('/') }
+        }?.let { Account("tmp-" + java.util.UUID.randomUUID().toString(), "İzleme eklentisi", "addon", url = it) } else null
+        if (plugins.isEmpty() && extra == null) return emptyList()
+        val all = (plugins + listOfNotNull(extra)).flatMap { p -> runCatching { AddonApi(p).nuvioStreams(ctx, vid, type) }.getOrDefault(emptyList()) }
         val seen = LinkedHashSet<String>()
         return all.filter { seen.add(it.url) }.sortedByDescending { qualityScore(it.quality) }
     }

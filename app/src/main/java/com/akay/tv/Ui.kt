@@ -358,7 +358,8 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                 android.widget.Toast.makeText(ctx, "İzleme kaynakları aranıyor…", android.widget.Toast.LENGTH_SHORT).show()
                 scope.launch {
                     val type = if (item.kind == Kind.SERIES) "series" else "movie"
-                    val found = withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, type) }
+                    val addonBase = (apis[item.acc] as? AddonApi)?.base.orEmpty()
+                    val found = withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, type, addonBase) }
                     pickBusy = false
                     if (found.isEmpty()) {
                         android.widget.Toast.makeText(ctx, "Bu içerik için oynatma adresi bulunamadı", android.widget.Toast.LENGTH_LONG).show()
