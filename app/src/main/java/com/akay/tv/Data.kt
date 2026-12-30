@@ -409,8 +409,9 @@ class AddonApi(private val a: Account) : MediaApi {
     }
 
     private fun stremioEpisodes(seriesId: String): List<Episode> {
-        val root = JsonParser.parseString(Http.get("$base/meta/series/${enc(seriesId)}.json"))
-        val meta = (root.obj("meta") ?: root.asJsonObject)
+        val rootEl = JsonParser.parseString(Http.get("$base/meta/series/${enc(seriesId)}.json"))
+        if (!rootEl.isJsonObject) throw RuntimeException("Dizi bilgisi geçerli bir JSON nesnesi değil")
+        val meta = rootEl.asJsonObject.obj("meta") ?: rootEl.asJsonObject
         val vids = meta.get("videos")?.objs().orEmpty()
         if (vids.isEmpty()) throw RuntimeException("Bu dizinin bölüm listesi yok")
         return vids.mapIndexed { i, e ->
