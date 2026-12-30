@@ -26,6 +26,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/** Nuvio akışları bulununca gösterilen seçim penceresinin bağlamı. */
+private data class StreamPick(val item: Item, val title: String, val key: String, val queue: List<QItem>, val streams: List<NuvioStream>)
+
 // ======================= KÖK =======================
 @Composable
 fun AppRoot(st: AppState) {
@@ -271,6 +274,9 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     var reload by remember { mutableIntStateOf(0) }
     var apis by remember { mutableStateOf<Map<String, MediaApi?>>(emptyMap()) }
     var addonCats by remember { mutableStateOf<Map<String, Catalog>>(emptyMap()) }
+    var streamPick by remember { mutableStateOf<StreamPick?>(null) }
+    var pickBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(SearchBus.tick) { if (SearchBus.tick > 0 && play == null) { detail = null; tab = 0 } }
@@ -304,9 +310,11 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
             }
             if (addonAccs.isNotEmpty()) {
                 val addonResults = withContext(Dispatchers.IO) {
-                    addonAccs.map { a ->
+                    addonAccs.mapNotNull { a ->
                         val t = tags.first { it.first.id == a.id }.second
-                        a to runCatching { a.id to Perf.time("Eklenti kataloğu · ${a.name}") { mergeCatalogs(listOf(Triple(t, a, AddonApi(a).catalog())), false) } }
+                        val api = AddonApi(a)
+                        // Nuvio biçimli eklentiler (manifest'te "scrapers") katalog taşımaz; yalnızca oynatma adresi üretir
+                        if (api.isPlugin()) null else a to runCatching { a.id to Perf.time("Eklenti kataloğu · ${a.name}") { mergeCatalogs(listOf(Triple(t, a, api.catalog())), false) } }
                     }
                 }
                 addonCats = addonResults.mapNotNull { it.second.getOrNull() }.toMap()
@@ -342,6 +350,26 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
 
     fun startPlay(item: Item, url: String, title: String, key: String = item.key, queue: List<QItem> = emptyList()) {
         if (url.isBlank()) {
+            // Stremio katalogları yalnızca bilgi taşır; oynatma adresini Nuvio biçimli eklentiler bulur.
+            // Bölümlerde anahtar "EP:..." biçimindedir ve içindeki kimlik sezon/bölüm bilgisini de taşır.
+            val vid = if (key.startsWith("EP:")) key.removePrefix("EP:") else item.id
+            if (item.kind != Kind.LIVE && apis[item.acc] is AddonApi && vid.isNotBlank() && !pickBusy) {
+                pickBusy = true
+                android.widget.Toast.makeText(ctx, "İzleme kaynakları aranıyor…", android.widget.Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    val type = if (item.kind == Kind.SERIES) "series" else "movie"
+                    val found = withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, type) }
+                    pickBusy = false
+                    if (found.isEmpty()) {
+                        android.widget.Toast.makeText(ctx, "Bu içerik için oynatma adresi bulunamadı", android.widget.Toast.LENGTH_LONG).show()
+                    } else if (found.size == 1) {
+                        startPlay(item, found[0].toRaw(), title, key, queue)
+                    } else {
+                        streamPick = StreamPick(item, title, key, queue, found)
+                    }
+                }
+                return
+            }
             android.widget.Toast.makeText(ctx, "Bu içerik için oynatma adresi yok", android.widget.Toast.LENGTH_LONG).show()
             return
         }
@@ -364,6 +392,31 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     val p = play
     val d = detail
     BackHandler(enabled = p == null && d == null && tab != 0) { tab = 0 }
+    streamPick?.let { pk ->
+        AlertDialog(
+            onDismissRequest = { streamPick = null },
+            title = { Text("İzleme kaynağı seç") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pk.streams.forEach { s ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg)
+                                .clickable { streamPick = null; startPlay(pk.item, s.toRaw(), pk.title, pk.key, pk.queue) }.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("▶", fontSize = 14.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(s.name, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                if (s.quality.isNotBlank()) Text(s.quality, fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton({ streamPick = null }) { Text("Vazgeç") } }
+        )
+    }
     when {
         p != null -> PlayerScreen(p, st, profile.id, playApi) { play = null }
         d != null -> {

@@ -1,0 +1,221 @@
+package com.akay.tv
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.util.Base64
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.net.URLEncoder
+import java.util.LinkedHashSet
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+
+/** Bir Nuvio scraper'ının bulduğu akış: adres + sunucunun istediği başlıklar. */
+data class NuvioStream(val name: String, val url: String, val quality: String, val headers: Map<String, String>) {
+    /** Oynatıcının anladığı Kodi biçimi: "adres|Referer=X&User-Agent=Y" */
+    fun toRaw(): String = if (headers.isEmpty()) url else url + "|" + headers.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
+}
+
+/**
+ * Nuvio biçimli eklentilerin scraper JS'lerini gizli bir WebView'de çalıştırır.
+ * Sağlayıcılar yalnızca `fetch` kullanır; fetch, OkHttp'e köprülenir (CORS yok),
+ * böylece akış adresleri cihazda bulunur. Sunucu tarafında akış API'si yoktur.
+ */
+object Nuvio {
+
+    private var view: WebView? = null
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS).readTimeout(18, TimeUnit.SECONDS)
+        .followRedirects(true).followSslRedirects(true).build()
+
+    private val bridge = Bridge()
+
+    private class Bridge {
+        // WebView'in JS iş parçacığında çağrılır; ağ isteğini ayrı iş parçacığına alır,
+        // yanıtı ana iş parçacığı üzerinden JS'e geri verir.
+        @JavascriptInterface
+        fun req(id: Int, method: String, url: String, opts: String) {
+            Thread {
+                val out = JsonObject()
+                try {
+                    val o = try { JsonParser.parseString(opts).asJsonObject } catch (e: Exception) { JsonObject() }
+                    val hdrs = o.obj("headers")
+                    val rb = Request.Builder().url(url)
+                    var ct = "application/json"
+                    hdrs?.entrySet()?.forEach { (k, v) ->
+                        val key = k ?: return@forEach
+                        val value = try { v?.asString ?: "" } catch (e: Exception) { "" }
+                        // OkHttp gzip'i kendi yönetir; host ve uzunluk da oto eklenir.
+                        if (key.equals("accept-encoding", true) || key.equals("host", true) || key.equals("content-length", true)) return@forEach
+                        if (key.equals("content-type", true)) ct = value else rb.header(key, value)
+                    }
+                    val body = o.str("body")
+                    if (method.equals("post", true) && body.isNotBlank()) rb.post(body.toRequestBody(ct.toMediaType()))
+                    else rb.method(method, null)
+                    client.newCall(rb.build()).execute().use { r ->
+                        val h = JsonObject()
+                        r.headers.names().forEach { n -> h.addProperty(n.lowercase(), r.header(n).orEmpty()) }
+                        out.addProperty("status", r.code)
+                        out.addProperty("ok", r.isSuccessful)
+                        out.addProperty("url", r.request.url.toString())
+                        out.addProperty("bodyB64", Base64.encodeToString(r.body?.bytes() ?: ByteArray(0), Base64.NO_WRAP))
+                        out.add("headers", h)
+                    }
+                } catch (e: Exception) {
+                    out.addProperty("error", e.message ?: "ağ hatası")
+                }
+                val payload = out.toString()
+                Handler(Looper.getMainLooper()).post {
+                    try { view?.evaluateJavascript("window.__akayResolveReq($id,$payload)", null) } catch (e: Exception) { }
+                }
+            }.start()
+        }
+    }
+
+    // fetch köprüsü: JS tarafında Promise, ağ tarafında OkHttp. Yanıtlar base64 gövdeyle gelir.
+    private val BRIDGE_JS = """
+        (function(){
+          window.__akayScrapers = [];
+          window.__akayDone = null;
+          window.__akayReqSeq = 0;
+          var pend = {};
+          function b64ToUtf8(b64){
+            if(b64==null||b64==="") return "";
+            var bin = atob(b64);
+            var bytes = new Uint8Array(bin.length);
+            for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+            return new TextDecoder("utf-8").decode(bytes);
+          }
+          function makeResp(r){
+            var hd = r.headers||{};
+            return {
+              ok: !!r.ok, status: r.status||200, statusText:"", url: r.url||"",
+              redirected:false, type:"basic",
+              headers:{ get: function(n){ var v=hd[String(n).toLowerCase()]; return v==null?null:String(v); } },
+              text: function(){ return Promise.resolve(b64ToUtf8(r.bodyB64)); },
+              json: function(){ return Promise.resolve(JSON.parse(b64ToUtf8(r.bodyB64)||"null")); },
+              arrayBuffer: function(){ var b=b64ToUtf8(r.bodyB64); var u=new Uint8Array(b.length); for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i); return Promise.resolve(u.buffer); }
+            };
+          }
+          window.__akayResolveReq = function(id, r){
+            var p = pend[id]; if(!p) return;
+            delete pend[id];
+            if(r && r.error) p.rej(new Error(r.error)); else p.res(makeResp(r));
+          };
+          window.fetch = function(url, opts){
+            opts = opts||{};
+            var method = (opts.method||"GET").toUpperCase();
+            var headers = {};
+            var hd = opts.headers||{};
+            if(hd && typeof hd.forEach==="function"){ hd.forEach(function(v,k){ headers[String(k).toLowerCase()]=String(v); }); }
+            else { for(var k in hd) headers[k.toLowerCase()]=String(hd[k]); }
+            var body = null;
+            if(opts.body!=null){ body = (typeof opts.body==="string")?opts.body:String(opts.body); }
+            return new Promise(function(res,rej){
+              var id = ++window.__akayReqSeq;
+              pend[id] = {res:res, rej:rej};
+              try { window.__akay.req(id, method, String(url), JSON.stringify({headers:headers, body:body})); }
+              catch(e){ delete pend[id]; rej(e); }
+            });
+          };
+        })();
+    """.trimIndent()
+
+    private fun ensure(ctx: Context): WebView? {
+        view?.let { return it }
+        return try {
+            val v = WebView(ctx.applicationContext)
+            v.settings.javaScriptEnabled = true
+            v.settings.domStorageEnabled = true
+            v.addJavascriptInterface(bridge, "__akay")
+            v.loadUrl("about:blank")
+            view = v
+            v
+        } catch (e: Exception) { null }
+    }
+
+    /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar. */
+    suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String): List<NuvioStream> {
+        val plugins = st.accounts.filter { it.type == "addon" && st.prefs.bool("accOn_${it.id}", true) }
+            .filter { runCatching { AddonApi(it).isPlugin() }.getOrDefault(false) }
+        if (plugins.isEmpty()) return emptyList()
+        val all = plugins.flatMap { p -> runCatching { AddonApi(p).nuvioStreams(ctx, vid, type) }.getOrDefault(emptyList()) }
+        val seen = LinkedHashSet<String>()
+        return all.filter { seen.add(it.url) }.sortedByDescending { qualityScore(it.quality) }
+    }
+
+    private fun qualityScore(q: String): Int {
+        val s = q.lowercase()
+        return when {
+            "4k" in s || "2160" in s -> 4000
+            "1080" in s || "fhd" in s -> 1080
+            "720" in s || "hd" in s -> 720
+            "480" in s -> 480
+            "360" in s -> 360
+            else -> 0
+        }
+    }
+
+    /** Verilen scraper betiklerini çalıştırır; getStreams(id, type, season, episode) sonuçlarını birleştirir. */
+    suspend fun scrape(ctx: Context, scripts: List<String>, vid: String, type: String): List<JsonObject> {
+        if (scripts.isEmpty()) return emptyList()
+        return withContext(Dispatchers.Main) {
+            val v = ensure(ctx) ?: return@withContext emptyList()
+            try {
+                v.evaluateJavascript(BRIDGE_JS, null)
+                v.evaluateJavascript("window.__akayScrapers.length=0; window.__akayDone=null; window.__akayReqSeq=0;", null)
+                val g = Gson()
+                for (s in scripts) {
+                    val js = g.toJson(s)
+                    // Her betik globalThis.getStreams tanımlar; alıp silerek sonraki betiğin üzerine yazmasını önle.
+                    v.evaluateJavascript(
+                        "(function(){var __f=null;try{ eval($js); __f=(typeof globalThis!=='undefined')?globalThis.getStreams:null; }catch(e){ __f=null; }" +
+                            "if(typeof __f==='function'){ window.__akayScrapers.push(__f); } try{ delete globalThis.getStreams; }catch(e){} })();",
+                        null
+                    )
+                }
+                val jsVid = g.toJson(vid); val jsType = g.toJson(type)
+                val call = "Promise.all(window.__akayScrapers.map(function(f){ return Promise.resolve().then(function(){ return f($jsVid,$jsType,0,0); })" +
+                    ".then(function(r){ return Array.isArray(r)?r:[]; }).catch(function(e){ return []; }); }))" +
+                    ".then(function(all){ var flat=[]; all.forEach(function(a){ flat=flat.concat(a); }); window.__akayDone=JSON.stringify(flat); });"
+                v.evaluateJavascript(call, null)
+                val raw = withTimeoutOrNull(60000) { awaitDone(v) } ?: "[]"
+                try {
+                    JsonParser.parseString(raw).asJsonArray.mapNotNull { it.takeIf { x -> x.isJsonObject }?.asJsonObject }
+                } catch (e: Exception) { emptyList() }
+            } catch (e: Exception) { emptyList() }
+        }
+    }
+
+    private suspend fun awaitDone(v: WebView): String = suspendCancellableCoroutine { cont ->
+        val start = System.currentTimeMillis()
+        val handler = Handler(Looper.getMainLooper())
+        val poll = object : Runnable {
+            override fun run() {
+                if (!cont.isActive) return
+                if (System.currentTimeMillis() - start > 60000) { cont.resume("[]"); return }
+                try {
+                    v.evaluateJavascript("window.__akayDone || null") { s ->
+                        if (!cont.isActive) return@evaluateJavascript
+                        val el = try { JsonParser.parseString(s ?: "null") } catch (e: Exception) { null }
+                        val str = el?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                        if (str != null) cont.resume(str) else handler.postDelayed(this, 250)
+                    }
+                } catch (e: Exception) { cont.resume("[]") }
+            }
+        }
+        handler.post(poll)
+    }
+}

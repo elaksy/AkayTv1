@@ -1,5 +1,10 @@
 package com.akay.tv
 
+import android.content.Intent
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,12 +23,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import java.util.Locale
 
 private val KindNames = mapOf(Kind.LIVE to "📺 Canlı TV", Kind.MOVIE to "🎬 Filmler", Kind.SERIES to "🎞 Diziler")
 
@@ -32,7 +39,23 @@ private val KindNames = mapOf(Kind.LIVE to "📺 Canlı TV", Kind.MOVIE to "🎬
 fun AddonsScreen(st: AppState, cats: Map<String, Catalog>, onOpen: (Item) -> Unit, onManage: () -> Unit) {
     val pf = st.prefs
     var sel by remember { mutableStateOf<Triple<String, Kind, String>?>(null) }
+    var query by remember { mutableStateOf("") }
+    val ctx = LocalContext.current
     val addons = st.accounts.filter { it.type == "addon" && pf.bool("accOn_${it.id}", true) }
+    val voiceOk = remember { try { SpeechRecognizer.isRecognitionAvailable(ctx) } catch (e: Exception) { false } }
+    val voice = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val heard = res.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!heard.isNullOrBlank()) query = heard
+    }
+    fun voiceSearch() {
+        try {
+            voice.launch(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "tr-TR")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Ne aramak istiyorsunuz?")
+            })
+        } catch (e: Exception) { }
+    }
 
     val s = sel
     if (s != null) {
@@ -56,7 +79,43 @@ fun AddonsScreen(st: AppState, cats: Map<String, Catalog>, onOpen: (Item) -> Uni
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Violet) }
         return
     }
+    // Arama: tüm eklentilerin tüm içerikleri arasında (Türkçe karakter duyarlı)
+    if (query.isNotBlank()) {
+        val q = query.lowercase(Locale("tr"))
+        val results = addons.flatMap { a ->
+            val cat = cats[a.id]
+            if (cat == null) emptyList() else Kind.values().flatMap { k -> cat.items[k].orEmpty() }
+                .filter { it.title.lowercase(Locale("tr")).contains(q) }
+                .map { a.name to it }
+        }
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            AddonSearchBar(query, { query = it }, voiceOk, ::voiceSearch)
+            Spacer(Modifier.height(10.dp))
+            if (results.isEmpty()) {
+                Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("🔍", fontSize = 40.sp)
+                    Text("“${query}” için sonuç bulunamadı", Modifier.padding(top = 8.dp), fontSize = 15.sp, color = Color.White.copy(alpha = 0.7f))
+                }
+            } else {
+                Text("${results.size} sonuç", fontSize = 14.sp, color = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.height(8.dp))
+                LazyVerticalGrid(GridCells.Adaptive(110.dp), Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(results, key = { it.second.key }) { (an, m) ->
+                        Column(Modifier.width(104.dp).tvFocus().clickable { onOpen(m) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                            AsyncImage(m.image.ifEmpty { null }, null, Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(CardBg), contentScale = ContentScale.Crop)
+                            Spacer(Modifier.height(5.dp))
+                            Text(an, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Color.White.copy(alpha = 0.55f), textAlign = TextAlign.Center)
+                            Text(m.title, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        AddonSearchBar(query, { query = it }, voiceOk, ::voiceSearch)
+        Spacer(Modifier.height(8.dp))
         addons.forEach { a ->
             val cat = cats[a.id] ?: return@forEach
             if (cat.items.values.all { it.isEmpty() }) return@forEach
@@ -119,5 +178,23 @@ private fun AddonTile(m: Item, onClick: () -> Unit) {
         AsyncImage(m.image.ifEmpty { null }, null, Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(10.dp)).background(CardBg), contentScale = ContentScale.Crop)
         Spacer(Modifier.height(5.dp))
         Text(m.title, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+    }
+}
+
+/** Eklenti içeriklerinde arama çubuğu: yazıyla ve (varsa) mikrofonla. */
+@Composable
+private fun AddonSearchBar(query: String, onQuery: (String) -> Unit, voiceOk: Boolean, onVoice: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            query, onQuery, Modifier.weight(1f), singleLine = true,
+            placeholder = { Text("Eklentilerde ara…", fontSize = 14.sp) },
+            trailingIcon = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (query.isNotEmpty()) TextButton(onClick = { onQuery("") }) { Text("✕") }
+                    if (voiceOk) TextButton(onClick = onVoice) { Text("🎤", fontSize = 16.sp) }
+                }
+            },
+            shape = RoundedCornerShape(14.dp)
+        )
     }
 }

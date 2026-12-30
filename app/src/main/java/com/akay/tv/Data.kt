@@ -11,6 +11,8 @@ import okhttp3.Request
 import java.io.File
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class Kind { LIVE, MOVIE, SERIES }
 
@@ -422,6 +424,52 @@ class AddonApi(private val a: Account) : MediaApi {
                 e.s("url", "link", "stream"), e.str("thumbnail"), e.str("overview").ifBlank { e.str("description") }
             )
         }.sortedWith(compareBy({ it.season }, { it.num }))
+    }
+
+    // ---------- Nuvio biçimi (scrapers) ----------
+    // Böyle eklentiler katalog taşımaz; manifest'teki scraper JS'leri oynatma adresi bulur.
+    // Örn: https://izlelan.com — katalog.izlelan.com'un izleme tarafı.
+
+    fun isPlugin(): Boolean = runCatching { manifest().get("scrapers") != null }.getOrDefault(false)
+
+    /** Etkin scraper dosyalarının tam adresleri (manifest'teki filename alanları). */
+    fun scraperUrls(): List<String> {
+        val scrapers = manifest().get("scrapers")?.objs().orEmpty()
+        return scrapers.filter { !it.str("enabled").equals("false", true) }
+            .mapNotNull { it.str("filename") }
+            .map { "$base/" + it.trimStart('/') }
+    }
+
+    /** Tüm etkin scraper'ları çalıştırıp buldukları akışları döndürür (kalite sıralı değil, ham liste). */
+    suspend fun nuvioStreams(ctx: android.content.Context, vid: String, type: String): List<NuvioStream> {
+        val scripts = withContext(Dispatchers.IO) { scraperUrls().map { Http.getCached(it, 24 * 60 * 60 * 1000L) } }
+        if (scripts.isEmpty()) return emptyList()
+        val raws = Nuvio.scrape(ctx, scripts, vid, type)
+        return raws.mapNotNull { r ->
+            val url = r.str("url").ifBlank { r.str("link") }
+            if (url.isBlank()) return@mapNotNull null
+            val hdrs = r.obj("headers")?.entrySet().orEmpty()
+                .associate { (k, v) -> k to (try { v?.asString ?: "" } catch (e: Exception) { "" }) }
+                .filterValues { it.isNotBlank() }
+            NuvioStream(
+                r.str("title").ifBlank { r.str("name").ifBlank { r.str("quality").ifBlank { "Kaynak" } } },
+                url, r.str("quality"), hdrs
+            )
+        }
+    }
+
+    companion object {
+        /** "katalog.ornek.com" adresinin "ornek.com" kardeşinde scraper manifest'i varsa adresini döndürür. */
+        fun siblingPlugin(base: String): String? {
+            val host = try { okhttp3.HttpUrl.parse(base)?.host ?: return null } catch (e: Exception) { return null }
+            val parts = host.split('.')
+            if (parts.size < 3) return null
+            val cand = "https://" + parts.drop(1).joinToString(".")
+            return try {
+                val m = JsonParser.parseString(Http.getCached("$cand/manifest.json", 24 * 60 * 60 * 1000L))
+                if (m.isJsonObject && m.asJsonObject.get("scrapers") != null) cand else null
+            } catch (e: Exception) { null }
+        }
     }
 }
 

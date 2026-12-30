@@ -620,6 +620,15 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
                 val man = withContext(Dispatchers.IO) { api.manifest() }
                 st.addAccount(acc.copy(name = man.str("name").ifBlank { "Eklenti" }, url = api.base))
                 addPlug = false; done(null)
+                // Stremio biçimli katalog eklentisi oynatma adresi taşımaz; aynı yayıncının izleme (scrapers)
+                // eklentisi kardeş adreste duruyorsa otomatik ekle — izleme onsuz çalışmaz.
+                if (man.get("catalogs") != null && man.get("scrapers") == null) {
+                    val plug = withContext(Dispatchers.IO) { AddonApi.siblingPlugin(api.base) }
+                    if (plug != null && st.accounts.none { it.type == "addon" && it.url.trim().trimEnd('/') == plug }) {
+                        st.addAccount(Account("pl-" + UUID.randomUUID(), "İzleme eklentisi", "addon", url = plug))
+                        android.widget.Toast.makeText(ctx, "İzleme eklentisi eklendi: $plug", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
             } catch (e: Exception) { done(e.message ?: "Eklenti adresine ulaşılamadı") }
         }
     }
