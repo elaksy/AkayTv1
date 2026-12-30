@@ -442,10 +442,11 @@ class AddonApi(private val a: Account) : MediaApi {
 
     /** Tüm etkin scraper'ları çalıştırıp buldukları akışları döndürür; ikinci değer başarısızlık nedenidir. */
     suspend fun nuvioStreams(ctx: android.content.Context, vid: String, type: String): Pair<List<NuvioStream>, String> {
+        val urls = scraperUrls()
         val scripts = withContext(Dispatchers.IO) {
-            scraperUrls().mapNotNull { runCatching { Http.getCached(it, 24 * 60 * 60 * 1000L) }.getOrNull() }
+            urls.mapNotNull { runCatching { Http.getCached(it, 24 * 60 * 60 * 1000L) }.getOrNull() }
         }
-        if (scripts.isEmpty()) return emptyList<NuvioStream>() to "sağlayıcı betikleri indirilemedi"
+        if (scripts.isEmpty()) return emptyList<NuvioStream>() to "sağlayıcı betikleri indirilemedi (${urls.size} bağlantı)"
         val (raws, note) = Nuvio.scrape(ctx, scripts, vid, type)
         val streams = raws.mapNotNull { r ->
             val url = r.str("url").ifBlank { r.str("link") }

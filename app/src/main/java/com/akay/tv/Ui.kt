@@ -275,6 +275,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     var apis by remember { mutableStateOf<Map<String, MediaApi?>>(emptyMap()) }
     var addonCats by remember { mutableStateOf<Map<String, Catalog>>(emptyMap()) }
     var streamPick by remember { mutableStateOf<StreamPick?>(null) }
+    var pickNote by remember { mutableStateOf<String?>(null) }
     var pickBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -368,8 +369,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                     }
                     pickBusy = false
                     if (res.streams.isEmpty()) {
-                        val msg = "Bu içerik için oynatma adresi bulunamadı" + if (res.note.isNotBlank()) "\n${res.note}" else ""
-                        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+                        pickNote = "Bu içerik için oynatma adresi bulunamadı.\n\n" + res.note.ifBlank { "bilinmeyen neden" }
                     } else if (res.streams.size == 1) {
                         startPlay(item, res.streams[0].toRaw(), title, key, queue)
                     } else {
@@ -423,6 +423,18 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                 }
             },
             confirmButton = { TextButton({ streamPick = null }) { Text("Vazgeç") } }
+        )
+    }
+    pickNote?.let { note ->
+        AlertDialog(
+            onDismissRequest = { pickNote = null },
+            title = { Text("Oynatma adresi bulunamadı") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(note, fontSize = 14.sp, lineHeight = 20.sp)
+                }
+            },
+            confirmButton = { TextButton({ pickNote = null }) { Text("Tamam") } }
         )
     }
     when {

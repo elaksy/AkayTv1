@@ -124,10 +124,12 @@ object Nuvio {
             return {
               ok: !!r.ok, status: r.status||200, statusText:"", url: r.url||"",
               redirected:false, type:"basic",
-              headers:{ get: function(n){ var v=hd[String(n).toLowerCase()]; return v==null?null:String(v); } },
+              headers:{ get: function(n){ var v=hd[String(n).toLowerCase()]; return v==null?null:String(v); },
+                        forEach: function(fn){ for(var k in hd) fn(hd[k], k); } },
               text: function(){ return Promise.resolve(b64ToUtf8(r.bodyB64)); },
               json: function(){ return Promise.resolve(JSON.parse(b64ToUtf8(r.bodyB64)||"null")); },
-              arrayBuffer: function(){ var b=b64ToUtf8(r.bodyB64); var u=new Uint8Array(b.length); for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i); return Promise.resolve(u.buffer); }
+              arrayBuffer: function(){ var b=b64ToUtf8(r.bodyB64); var u=new Uint8Array(b.length); for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i); return Promise.resolve(u.buffer); },
+              blob: function(){ var b=b64ToUtf8(r.bodyB64); var u=new Uint8Array(b.length); for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i); return Promise.resolve(new Blob([u])); }
             };
           }
           window.__akayResolveReq = function(id, r){
@@ -208,15 +210,20 @@ object Nuvio {
         catch (e: Exception) { if (cont.isActive) cont.resume("null") }
     }
 
+    private fun webViewVer(): String = try {
+        if (android.os.Build.VERSION.SDK_INT >= 26) WebView.getCurrentWebViewPackage()?.versionName ?: "yok" else "eski Android"
+    } catch (e: Exception) { "?" }
+
     /** Verilen scraper betiklerini çalıştırır; getStreams(id, type, season, episode) sonuçlarını birleştirir.
      *  İkinci dönüş değeri, sonuç alınamadığında nedenin açıklamasıdır. */
     suspend fun scrape(ctx: Context, scripts: List<String>, vid: String, type: String): Pair<List<JsonObject>, String> {
         if (scripts.isEmpty()) return emptyList<JsonObject>() to "sağlayıcı betikleri alınamadı"
         return withContext(Dispatchers.Main) {
-            val v = ensure(ctx) ?: return@withContext emptyList<JsonObject>() to "WebView kullanılamıyor"
+            val v = ensure(ctx) ?: return@withContext emptyList<JsonObject>() to "WebView kullanılamıyor (bileşen: ${webViewVer()})"
+            val t0 = System.currentTimeMillis()
             try {
                 v.evaluateJavascript(BRIDGE_JS, null)
-                v.evaluateJavascript("window.__akayScrapers.length=0; window.__akayDone=null; window.__akayReqSeq=0;", null)
+                v.evaluateJavascript("window.__akayScrapers.length=0; window.__akayDone=null; window.__akayReqSeq=0; window.__akayStats=null;", null)
                 val g = Gson()
                 for (s in scripts) {
                     val js = g.toJson(s)
@@ -224,21 +231,38 @@ object Nuvio {
                     evalJs(v, "(function(){try{ eval($js); if(typeof globalThis!=='undefined'&&typeof globalThis.getStreams==='function'){ window.__akayScrapers.push(globalThis.getStreams); } }catch(e){} try{ delete globalThis.getStreams; }catch(e){} return 0;})()")
                 }
                 val loaded = (evalJs(v, "window.__akayScrapers.length").trim().toIntOrNull() ?: 0)
-                if (loaded == 0) return@withContext emptyList<JsonObject>() to "sağlayıcı betikleri çalıştırılamadı"
+                if (loaded == 0) return@withContext emptyList<JsonObject>() to "sağlayıcı betikleri çalıştırılamadı (0/${scripts.size} yüklendi, WebView: ${webViewVer()})"
                 val jsVid = g.toJson(vid); val jsType = g.toJson(type)
                 val run = ++runId
                 v.evaluateJavascript("window.__akayRun=$run;", null)
                 val call = "Promise.all(window.__akayScrapers.map(function(f){ return Promise.resolve().then(function(){ return f($jsVid,$jsType,0,0); })" +
                     ".then(function(r){ return Array.isArray(r)?r:[]; }).catch(function(e){ return []; }); }))" +
-                    ".then(function(all){ if(window.__akayRun===$run){ var flat=[]; all.forEach(function(a){ flat=flat.concat(a); }); window.__akayDone=JSON.stringify(flat); } });"
+                    ".then(function(all){ if(window.__akayRun===$run){ var flat=[]; var withStreams=0; all.forEach(function(a){ if(a.length>0) withStreams++; flat=flat.concat(a); }); window.__akayStats={total:all.length, withStreams:withStreams}; window.__akayDone=JSON.stringify(flat); } });"
                 v.evaluateJavascript(call, null)
                 val raw = withTimeoutOrNull(60000) { awaitDone(v) }
-                if (raw == null) return@withContext emptyList<JsonObject>() to "sağlayıcılar zaman aşımına uğradı"
-                try {
-                    JsonParser.parseString(raw).asJsonArray.mapNotNull { it.takeIf { x -> x.isJsonObject }?.asJsonObject } to ""
+                if (raw == null) return@withContext emptyList<JsonObject>() to "zaman aşımı (${scripts.size} sağlayıcı, 60 sn)"
+                val list = try {
+                    JsonParser.parseString(raw).asJsonArray.mapNotNull { it.takeIf { x -> x.isJsonObject }?.asJsonObject }
                 } catch (e: Exception) {
-                    emptyList<JsonObject>() to "sonuç okunamadı"
+                    return@withContext emptyList<JsonObject>() to "sonuç okunamadı"
                 }
+                if (list.isEmpty()) {
+                    val secs = (System.currentTimeMillis() - t0) / 1000
+                    val stats = runCatching {
+                        JsonParser.parseString(evalJs(v, "window.__akayStats?JSON.stringify(window.__akayStats):'{}'")).asJsonObject
+                    }.getOrNull()
+                    val total = stats?.get("total")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                    val with = stats?.get("withStreams")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+                    val bridgeOk = runCatching { evalJs(v, "typeof window.__akay") }.getOrNull()?.trim() == "object"
+                    val note = when {
+                        !bridgeOk -> "fetch köprüsü kurulamadı (WebView arayüzü kapalı olabilir, WebView: ${webViewVer()})"
+                        total > 0 && with > 0 -> "$with/$total sağlayıcı akış döndürdü ama adres alınamadı (${secs}sn)"
+                        total > 0 -> "$total sağlayıcı çalıştı, hiçbiri akış döndürmedi (${secs}sn)"
+                        else -> "${scripts.size} sağlayıcı sonuç vermedi (${secs}sn)"
+                    }
+                    return@withContext emptyList<JsonObject>() to note
+                }
+                list to ""
             } catch (e: Exception) {
                 emptyList<JsonObject>() to (e.message ?: "beklenmeyen hata")
             }
