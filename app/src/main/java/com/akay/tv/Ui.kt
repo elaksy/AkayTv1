@@ -303,14 +303,15 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                 catalog = Catalog(emptyMap(), emptyMap())
             }
             if (addonAccs.isNotEmpty()) {
-                addonCats = withContext(Dispatchers.IO) {
-                    addonAccs.mapNotNull { a ->
+                val addonResults = withContext(Dispatchers.IO) {
+                    addonAccs.map { a ->
                         val t = tags.first { it.first.id == a.id }.second
-                        runCatching { a.id to Perf.time("Eklenti kataloğu · ${a.name}") { mergeCatalogs(listOf(Triple(t, a, AddonApi(a).catalog())), false) } }.getOrNull()
-                    }.toMap()
+                        a to runCatching { a.id to Perf.time("Eklenti kataloğu · ${a.name}") { mergeCatalogs(listOf(Triple(t, a, AddonApi(a).catalog())), false) } }
+                    }
                 }
-                val failed = addonAccs.filter { it.id !in addonCats }
-                if (failed.isNotEmpty()) android.widget.Toast.makeText(ctx, "Yüklenemeyen eklenti: " + failed.joinToString { it.name }, android.widget.Toast.LENGTH_LONG).show()
+                addonCats = addonResults.mapNotNull { it.second.getOrNull() }.toMap()
+                val failed = addonResults.filter { it.second.isFailure }
+                if (failed.isNotEmpty()) android.widget.Toast.makeText(ctx, "Yüklenemeyen eklenti: " + failed.joinToString { r -> r.first.name + " — " + (r.second.exceptionOrNull()?.message ?: "bilinmeyen hata") }, android.widget.Toast.LENGTH_LONG).show()
             }
             val bc = catalog
             if (bc != null && bc.items.values.any { it.isNotEmpty() } && st.prefs.bool("natRadio", true)) {

@@ -309,8 +309,11 @@ class AddonApi(private val a: Account) : MediaApi {
         manifest().obj("endpoints")?.str(name)?.takeIf { it.isNotBlank() } ?: def
 
     fun catalog(): Catalog {
-        val path = ep("catalog", "/catalog/{id}.json").replace("{id}", a.id)
-        val root = JsonParser.parseString(Http.getCached(base + path, 30 * 60 * 1000L)).asJsonObject
+        val pid = manifest().str("id").ifBlank { a.id }
+        val path = ep("catalog", "/catalog/{id}.json").replace("{id}", pid)
+        val rootEl = JsonParser.parseString(Http.getCached(base + path, 30 * 60 * 1000L))
+        if (!rootEl.isJsonObject) throw RuntimeException("Katalog yanıtı bir JSON nesnesi değil")
+        val root = rootEl.asJsonObject
         val kindsObj = root.obj("kinds") ?: root
         val cats = Kind.values().associateWith { mutableListOf<Cat>() }
         val items = Kind.values().associateWith { mutableListOf<Item>() }
@@ -338,13 +341,14 @@ class AddonApi(private val a: Account) : MediaApi {
             })
         }
         if (items.values.all { it.isEmpty() })
-            throw RuntimeException("Eklenti katalog yanıtında içerik bulunamadı")
+            throw RuntimeException("Katalogda içerik bulunamadı (LIVE/MOVIE/SERIES anahtarlı bölümler bekleniyor)")
         return Catalog(cats.mapValues { it.value.toList() }, items.mapValues { it.value.toList() })
     }
 
     override fun episodes(seriesId: String): List<Episode> {
+        val pid = manifest().str("id").ifBlank { a.id }
         val path = ep("episodes", "/episodes/{id}/{seriesId}.json")
-            .replace("{id}", a.id)
+            .replace("{id}", pid)
             .replace("{seriesId}", URLEncoder.encode(seriesId, "UTF-8"))
         val root = JsonParser.parseString(Http.get(base + path))
         val arr = if (root.isJsonObject) root.asJsonObject.get("episodes") ?: root else root

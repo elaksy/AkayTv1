@@ -1,4 +1,6 @@
 • Yeni: Eklentiler — Ayarlar > Eklentiler bölümünden adresle kurulur, sıralanır (↑/↓) ve açılıp kapatılır
 • Yeni: Eklenti içerikleri alt çubuktaki Eklentiler sekmesinde, eklenti eklenti ve afişli kategorilerle listelenir
+• Düzeltme: Eklenti katalog adresinde {id}, manifest'teki eklenti kimliğiyle değiştirilir; hata mesajları gerçek nedeni gösterir
+• Yeni: Deneme eklentisi (ornek-eklenti): Ayarlar > Eklentiler'e https://raw.githubusercontent.com/elaksy/AkayTv1/main/ornek-eklenti adresiyle kurulabilir
 • Yeni: Ayarlar düğmesi (ikon + yazı) profil resminin yanında
 • Yeni: Alt çubukta Ayarlar yerine Eklentiler sekmesi

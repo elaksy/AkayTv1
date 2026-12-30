@@ -1,0 +1,11 @@
+{
+  "id": "com.akay.ornek",
+  "name": "Örnek Eklenti",
+  "version": "1.0.0",
+  "description": "AkayTV eklenti sistemini denemek için örnek içerik (test yayınları).",
+  "kinds": ["LIVE", "MOVIE", "SERIES"],
+  "endpoints": {
+    "catalog": "/catalog/{id}.json",
+    "episodes": "/episodes/{id}/{seriesId}.json"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "episodes": [
+    { "id": "e1", "title": "1. Bölüm", "season": 1, "num": 1, "url": "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4", "image": "", "plot": "Örnek bölüm 1." },
+    { "id": "e2", "title": "2. Bölüm", "season": 1, "num": 2, "url": "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4", "image": "", "plot": "Örnek bölüm 2." },
+    { "id": "e3", "title": "3. Bölüm", "season": 1, "num": 3, "url": "https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov", "image": "", "plot": "Örnek bölüm 3." }
+  ]
+}

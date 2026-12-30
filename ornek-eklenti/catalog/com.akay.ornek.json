@@ -1,0 +1,24 @@
+{
+  "LIVE": {
+    "cats": [{ "id": "test", "name": "Test Yayınları" }],
+    "items": [
+      { "id": "bipbop", "title": "BipBop Test Yayını", "image": "https://picsum.photos/seed/bipbop/300/450", "catId": "test", "url": "https://d2zihajmogu5jn.cloudfront.net/bipbop-advanced/bipbop_16x9_variant.m3u8" },
+      { "id": "mux", "title": "Mux Test Yayını", "image": "https://picsum.photos/seed/mux/300/450", "catId": "test", "url": "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8" }
+    ]
+  },
+  "MOVIE": {
+    "cats": [{ "id": "animasyon", "name": "Animasyon Filmleri" }],
+    "items": [
+      { "id": "sintel", "title": "Sintel (Fragman)", "image": "https://picsum.photos/seed/sintel/300/450", "catId": "animasyon", "url": "https://download.blender.org/durian/trailer/sintel_trailer-480p.mp4" },
+      { "id": "bbb360", "title": "Big Buck Bunny", "image": "https://picsum.photos/seed/bbb360/300/450", "catId": "animasyon", "url": "https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4" },
+      { "id": "sintel720", "title": "Sintel (720p)", "image": "https://picsum.photos/seed/sintel720/300/450", "catId": "animasyon", "url": "https://test-videos.co.uk/vids/sintel/mp4/h264/720/Sintel_720_10s_10MB.mp4" },
+      { "id": "tos", "title": "Tears of Steel", "image": "https://picsum.photos/seed/tos/300/450", "catId": "animasyon", "url": "https://download.blender.org/demo/movies/ToS/tears_of_steel_720p.mov" }
+    ]
+  },
+  "SERIES": {
+    "cats": [{ "id": "testdizi", "name": "Test Dizisi" }],
+    "items": [
+      { "id": "test-dizisi", "title": "Test Dizisi", "image": "https://picsum.photos/seed/testdizi/300/450", "catId": "testdizi" }
+    ]
+  }
+}
