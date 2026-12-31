@@ -64,11 +64,23 @@ jobs:
         if: failure()
         run: |
           {
+            echo '## Derleme günlüğü (hata satırları)'
+            echo '```'
+            if [ -f build.log ]; then grep -E "^e: |error:|What went wrong|Caused by|Could not|Unresolved|FAILURE|Exception|requires" -A3 build.log | head -60; else echo "build.log yok"; fi
+            echo '```'
             echo '## Derleme günlüğü (son 60 satır)'
             echo '```'
-            if [ -f build.log ]; then grep -E "^e: |error:|What went wrong|Caused by|Could not" -A3 build.log | head -60; else echo "build.log yok"; fi
+            if [ -f build.log ]; then tail -60 build.log; else echo "build.log yok"; fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Derleme günlüğünü sakla (hata durumunda)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:
