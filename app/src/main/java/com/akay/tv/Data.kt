@@ -440,14 +440,15 @@ class AddonApi(private val a: Account) : MediaApi {
             .map { "$base/" + it.trimStart('/') }
     }
 
-    /** Tüm etkin scraper'ları çalıştırıp buldukları akışları döndürür; ikinci değer başarısızlık nedenidir. */
-    suspend fun nuvioStreams(ctx: android.content.Context, vid: String, type: String): Pair<List<NuvioStream>, String> {
+    /** Tüm etkin scraper'ları çalıştırıp buldukları akışları döndürür; ikinci değer başarısızlık nedenidir.
+     *  [engine]: "quickjs" (varsayılan) ya da "webview" (eski yedek motor). */
+    suspend fun nuvioStreams(ctx: android.content.Context, vid: String, type: String, engine: String = "quickjs"): Pair<List<NuvioStream>, String> {
         val urls = scraperUrls()
         val scripts = withContext(Dispatchers.IO) {
             urls.mapNotNull { runCatching { Http.getCached(it, 24 * 60 * 60 * 1000L) }.getOrNull() }
         }
         if (scripts.isEmpty()) return emptyList<NuvioStream>() to "sağlayıcı betikleri indirilemedi (${urls.size} bağlantı)"
-        val (raws, note) = Nuvio.scrape(ctx, scripts, vid, type)
+        val (raws, note) = Nuvio.scrape(ctx, scripts, vid, type, engine)
         val streams = raws.mapNotNull { r ->
             // NuvioTV ile aynı kural: url düz metin ya da {url:...} nesnesi olabilir; bozuk ("[object" içeren) kayıtlar atlanır.
             val rawUrl = r.str("url").ifBlank { r.str("link") }.ifBlank { r.obj("url")?.str("url").orEmpty() }

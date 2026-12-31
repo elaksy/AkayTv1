@@ -43,13 +43,15 @@ object Nuvio {
 
     private var view: WebView? = null
     private var runId = 0
+    internal val cookieJar = MemCookieJar()
     private val client = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS).readTimeout(18, TimeUnit.SECONDS)
         .followRedirects(true).followSslRedirects(true)
-        .cookieJar(MemCookieJar()).build()
+        .cookieJar(cookieJar).build()
 
     // Bazı siteler oturum çerezi ister; scraper istekleri arasında bellekte tutulur.
-    private class MemCookieJar : okhttp3.CookieJar {
+    // QuickJS motoru da aynı depoyu kullanır (bkz. QjsNuvio).
+    internal class MemCookieJar : okhttp3.CookieJar {
         private val store = java.util.concurrent.ConcurrentHashMap<String, MutableList<okhttp3.Cookie>>()
         override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) {
             val list = store.getOrPut(url.host) { java.util.Collections.synchronizedList(mutableListOf()) }
@@ -189,9 +191,9 @@ object Nuvio {
     private const val RESOLVE_CACHE_MS = 10 * 60_000L
 
     /** Sağlayıcı çağrı biçimi (NuvioTV ile aynı): sayısal kimlik, tür "movie"/"tv", sezon/bölüm gerçek değerler (filmde null). */
-    private data class CallArgs(val id: String, val mediaType: String, val season: Int?, val episode: Int?)
+    internal data class CallArgs(val id: String, val mediaType: String, val season: Int?, val episode: Int?)
 
-    private fun parseCallArgs(vid: String, type: String): CallArgs {
+    internal fun parseCallArgs(vid: String, type: String): CallArgs {
         val parts = vid.trim().split(':')
         val prefix = parts.getOrNull(0)?.lowercase()
         // Anime mutlak bölüm kimlikleri: kitsu:6448:68 → sezon null, bölüm 68
@@ -213,7 +215,9 @@ object Nuvio {
      *  [base], içeriğin geldiği katalog eklentisinin adresidir: güncellemeden önce kurulan katalogların
      *  kardeş izleme eklentisi hesabı bulunmayabilir; o zaman kardeş adres geçici olarak kullanılır. */
     suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String, base: String = ""): NuvioResult {
-        val ck = "$vid|$type|$base"
+        // Ayarlar > Eklentiler > Kaynak motoru: 0=QuickJS (varsayılan), 1=WebView (eski yedek)
+        val engine = if (st.prefs.int("scrapeEngine", 0) == 1) "webview" else "quickjs"
+        val ck = "$vid|$type|$base|$engine"
         resolveCache[ck]?.takeIf { System.currentTimeMillis() - it.at < RESOLVE_CACHE_MS }?.let {
             return NuvioResult(it.streams, it.note)
         }
@@ -225,7 +229,7 @@ object Nuvio {
         if (plugins.isEmpty() && extra == null) return NuvioResult(emptyList(), "izleme eklentisi bulunamadı")
         val notes = LinkedHashSet<String>()
         val all = (plugins + listOfNotNull(extra)).flatMap { p ->
-            val (list, note) = runCatching { AddonApi(p).nuvioStreams(ctx, vid, type) }
+            val (list, note) = runCatching { AddonApi(p).nuvioStreams(ctx, vid, type, engine) }
                 .getOrElse { emptyList<NuvioStream>() to (it.message ?: "hata") }
             if (note.isNotBlank()) notes.add("${p.name}: $note")
             list
@@ -260,9 +264,22 @@ object Nuvio {
         if (android.os.Build.VERSION.SDK_INT >= 26) WebView.getCurrentWebViewPackage()?.versionName ?: "yok" else "eski Android"
     } catch (e: Exception) { "?" }
 
-    /** Verilen scraper betiklerini çalıştırır; getStreams(id, type, season, episode) sonuçlarını birleştirir.
-     *  İkinci dönüş değeri, sonuç alınamadığında nedenin açıklamasıdır. */
-    suspend fun scrape(ctx: Context, scripts: List<String>, vid: String, type: String): Pair<List<JsonObject>, String> {
+    /** Sağlayıcı betiklerini çalıştırır. Varsayılan motor QuickJS'tir (hafif, arka planda, NuvioTV ile aynı);
+     *  motor başlatılamazsa eski WebView motoruna otomatik dönülür. Ayar ile kalıcı WebView seçilebilir. */
+    suspend fun scrape(ctx: Context, scripts: List<String>, vid: String, type: String, engine: String = "quickjs"): Pair<List<JsonObject>, String> {
+        if (engine == "webview") return scrapeWebview(ctx, scripts, vid, type)
+        return try {
+            val r = QjsNuvio.scrape(scripts, vid, type)
+            Diag.log("nuvio", "QuickJS motoru: ${r.first.size} akış (${scripts.size} sağlayıcı)")
+            r
+        } catch (e: Exception) {
+            Diag.log("nuvio", "QuickJS motoru kullanılamadı, WebView yedeğine geçiliyor: ${e.message}")
+            scrapeWebview(ctx, scripts, vid, type)
+        }
+    }
+
+    /** Eski WebView motoru (yedek): QuickJS'in yetersiz kaldığı durumlarda geri dönüş yolu. */
+    private suspend fun scrapeWebview(ctx: Context, scripts: List<String>, vid: String, type: String): Pair<List<JsonObject>, String> {
         if (scripts.isEmpty()) return emptyList<JsonObject>() to "sağlayıcı betikleri alınamadı"
         return withContext(Dispatchers.Main) {
             val v = ensure(ctx) ?: return@withContext emptyList<JsonObject>() to "WebView kullanılamıyor (bileşen: ${webViewVer()})"

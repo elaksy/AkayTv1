@@ -469,6 +469,8 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
                     }
                     if (plug.isEmpty()) Text("Henüz eklenti kurulmadı.", color = Dim, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
+                    SetChoice(pf, "scrapeEngine", 0, "Kaynak motoru", listOf("QuickJS (önerilen)", "WebView (eski)"), "QuickJS: hafif ve hızlı, kaynaklar arka planda bulunur. Sorun olursa WebView'e dönülebilir; değişiklik bir sonraki aramada geçerli olur")
+                    Spacer(Modifier.height(8.dp))
                     GradButton("+ Eklenti ekle") { addPlug = true }
                 }
             }

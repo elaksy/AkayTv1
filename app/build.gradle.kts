@@ -29,7 +29,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
     buildTypes {
         debug { signingConfigs.findByName("akay")?.let { signingConfig = it } }
         release { isMinifyEnabled = false; signingConfigs.findByName("akay")?.let { signingConfig = it } }
@@ -57,4 +57,9 @@ dependencies {
     implementation("androidx.media3:media3-cast:1.10.1")
     implementation("androidx.mediarouter:mediarouter:1.7.0")
     implementation("com.google.android.gms:play-services-cast-framework:21.5.0")
+    // QuickJS motoru (NuvioTV ile aynı kütüphane, açık kaynak quickjs-kt-android türevi):
+    // sağlayıcı betiklerini WebView'siz, hafif ve arka planda çalıştırır.
+    implementation(files("libs/quickjs-kt-android-1.0.5-nuvio.aar"))
+    implementation("org.jsoup:jsoup:1.17.2")   // QuickJS tarafında cheerio köprüsü
+    implementation("org.webjars.npm:crypto-js:4.2.0")   // crypto-js gerektiren sağlayıcılar için
 }
