@@ -283,17 +283,17 @@ object Nuvio {
                 val jsSeason = g.toJson(callArgs.season); val jsEpisode = g.toJson(callArgs.episode)
                 val run = ++runId
                 v.evaluateJavascript("window.__akayRun=$run;", null)
-                // Tüm sağlayıcıların bitmesi beklenmez: ilk akışlar bulunduktan 4 sn sonra
-                // sonuçlar alınır; her sağlayıcı da 12 sn ile sınırlanır. Böylece bekleme
-                // "en yavaş sağlayıcı" kadar değil, "ilk sonuç" kadar olur.
+                // NuvioTV gibi tüm sağlayıcıların bitmesi beklenir: böylece dublaj ve altyazılı
+                // sürümler de dahil bütün kaynaklar listelenir. Her sağlayıcı 15 sn ile
+                // sınırlandığından en kötü durumda bekleme 15 sn'dir.
                 val call = "(function(){ var N=$run; var n=window.__akayScrapers.length; var flat=[]; var seen=0; var withS=0; var foundAt=0; var finished=false;" +
                     "function finish(){ if(finished||window.__akayRun!==N) return; finished=true; window.__akayStats={total:n,withStreams:withS}; window.__akayDone=JSON.stringify(flat); }" +
-                    "function one(f){ return new Promise(function(res){ var done=false; var t=setTimeout(function(){ if(!done){done=true; res([]);} },12000);" +
+                    "function one(f){ return new Promise(function(res){ var done=false; var t=setTimeout(function(){ if(!done){done=true; res([]);} },15000);" +
                     "Promise.resolve().then(function(){ return f($jsVid,$jsType,$jsSeason,$jsEpisode); }).then(function(r){ if(!done){done=true; clearTimeout(t); res(Array.isArray(r)?r:[]);} })" +
                     ".catch(function(){ if(!done){done=true; clearTimeout(t); res([]);} }); }); }" +
                     "window.__akayScrapers.forEach(function(f){ one(f).then(function(r){ if(window.__akayRun!==N||finished) return;" +
                     "if(r.length>0){ if(foundAt===0) foundAt=Date.now(); withS++; } flat=flat.concat(r); seen++;" +
-                    "var allDone=seen===n; var grace=foundAt>0&&(Date.now()-foundAt)>=4000;" +
+                    "var allDone=seen===n; var grace=foundAt>0&&(Date.now()-foundAt)>=15000;" +
                     "if(allDone||grace) finish(); }); });" +
                     "})();"
                 v.evaluateJavascript(call, null)
