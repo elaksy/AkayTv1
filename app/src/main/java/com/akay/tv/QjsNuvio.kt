@@ -112,7 +112,8 @@ object QjsNuvio {
         }
         return try {
             withTimeoutOrNull(SCRAPER_TIMEOUT_MS) {
-                quickJs(Dispatchers.IO) { q ->
+                quickJs(Dispatchers.IO) {
+                    val q = this
                     q.define("console") {
                         function("log") { a -> Diag.log("qjs", a.joinToString(" ") { it?.toString() ?: "null" }); null }
                         function("error") { a -> Diag.log("qjs", "hata: " + a.joinToString(" ") { it?.toString() ?: "null" }); null }
@@ -401,7 +402,7 @@ object QjsNuvio {
         polyfillBytecode?.let { return it }
         synchronized(this) {
             polyfillBytecode?.let { return it }
-            val b = quickJs(Dispatchers.IO) { it.compile(POLYFILL_JS, "polyfill.js", false) }
+            val b = quickJs(Dispatchers.IO) { compile(POLYFILL_JS, "polyfill.js", false) }
             polyfillBytecode = b
             return b
         }
@@ -415,7 +416,7 @@ object QjsNuvio {
             if (cryptoJsMissing) return null
             val src = loadCryptoJsSource()
             if (src == null) { cryptoJsMissing = true; return null }
-            val compiled = try { quickJs(Dispatchers.IO) { it.compile(src, "crypto-js.js", false) } } catch (e: Exception) { null }
+            val compiled = try { quickJs(Dispatchers.IO) { compile(src, "crypto-js.js", false) } } catch (e: Exception) { null }
             if (compiled == null) cryptoJsMissing = true
             cryptoJsBytecode = compiled
             return compiled
