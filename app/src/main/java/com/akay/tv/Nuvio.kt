@@ -278,9 +278,9 @@ object Nuvio {
                 }
                 val loaded = (evalJs(v, "window.__akayScrapers.length").trim().toIntOrNull() ?: 0)
                 if (loaded == 0) return@withContext emptyList<JsonObject>() to "sağlayıcı betikleri çalıştırılamadı (0/${scripts.size} yüklendi, WebView: ${webViewVer()})"
-                val call = parseCallArgs(vid, type)
-                val jsVid = g.toJson(call.id); val jsType = g.toJson(call.mediaType)
-                val jsSeason = g.toJson(call.season); val jsEpisode = g.toJson(call.episode)
+                val callArgs = parseCallArgs(vid, type)
+                val jsVid = g.toJson(callArgs.id); val jsType = g.toJson(callArgs.mediaType)
+                val jsSeason = g.toJson(callArgs.season); val jsEpisode = g.toJson(callArgs.episode)
                 val run = ++runId
                 v.evaluateJavascript("window.__akayRun=$run;", null)
                 // Tüm sağlayıcıların bitmesi beklenmez: ilk akışlar bulunduktan 4 sn sonra
