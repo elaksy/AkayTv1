@@ -449,20 +449,29 @@ class AddonApi(private val a: Account) : MediaApi {
         if (scripts.isEmpty()) return emptyList<NuvioStream>() to "sağlayıcı betikleri indirilemedi (${urls.size} bağlantı)"
         val (raws, note) = Nuvio.scrape(ctx, scripts, vid, type)
         val streams = raws.mapNotNull { r ->
-            val url = r.str("url").ifBlank { r.str("link") }
-            if (url.isBlank()) return@mapNotNull null
+            // NuvioTV ile aynı kural: url düz metin ya da {url:...} nesnesi olabilir; bozuk ("[object" içeren) kayıtlar atlanır.
+            val rawUrl = r.str("url").ifBlank { r.str("link") }.ifBlank { r.obj("url")?.str("url").orEmpty() }
+            if (rawUrl.isBlank() || rawUrl.contains("[object", true)) return@mapNotNull null
+            val (url, authHdr) = splitUserInfo(rawUrl)
+            if (!url.startsWith("http://") && !url.startsWith("https://")) return@mapNotNull null
             val hdrs = (r.obj("headers")?.entrySet().orEmpty()
                 .associate { (k, v) -> k to (try { v?.asString ?: "" } catch (e: Exception) { "" }) }
                 .filterValues { it.isNotBlank() }).toMutableMap()
+            // URL içindeki kullanıcı adı/şifre Basic kimliğe çevrilir (NuvioTV davranışı).
+            if (authHdr != null && hdrs.keys.none { it.equals("Authorization", true) }) hdrs["Authorization"] = authHdr
             // Sağlayıcı oturumu çerez isteyebilir; scraper'ın biriktirdiği çerezler akışa eklenir.
             Nuvio.cookiesFor(url)?.takeIf { it.isNotBlank() }?.let { hdrs["Cookie"] = it }
             val subs = r.get("subtitles")?.objs().orEmpty().mapNotNull { so ->
                 val u = so.str("url").ifBlank { so.str("link") }
-                if (u.isBlank()) return@mapNotNull null
+                if (u.isBlank() || !u.startsWith("http")) return@mapNotNull null
+                val sh = so.obj("headers")?.entrySet().orEmpty()
+                    .associate { (k, v) -> k to (try { v?.asString ?: "" } catch (e: Exception) { "" }) }
+                    .filterValues { it.isNotBlank() }
                 NuvioSub(
                     u,
                     so.str("lang").ifBlank { so.str("langCode").ifBlank { so.str("language") } },
-                    so.str("label").ifBlank { so.str("name").ifBlank { so.str("title") } }
+                    so.str("label").ifBlank { so.str("name").ifBlank { so.str("title") } },
+                    sh
                 )
             }.distinctBy { it.url }
             NuvioStream(
@@ -471,6 +480,21 @@ class AddonApi(private val a: Account) : MediaApi {
             )
         }
         return streams to (if (streams.isEmpty()) note.ifBlank { "sağlayıcılar akış bulamadı" } else "")
+    }
+
+    /** "http://kullanici:sifre@sunucu/yol" → temiz adres + Basic Authorization başlığı (NuvioTV kuralı). */
+    private fun splitUserInfo(raw: String): Pair<String, String?> {
+        val scheme = raw.indexOf("://")
+        if (scheme < 0) return raw to null
+        val at = raw.indexOf('@', scheme + 3)
+        if (at < 0) return raw to null
+        val slash = raw.indexOf('/', scheme + 3)
+        if (slash in (scheme + 3) until at) return raw to null
+        val userInfo = raw.substring(scheme + 3, at)
+        if (userInfo.isBlank()) return raw to null
+        val clean = raw.substring(0, scheme + 3) + raw.substring(at + 1)
+        val auth = "Basic " + android.util.Base64.encodeToString(userInfo.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+        return clean to auth
     }
 
     companion object {

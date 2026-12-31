@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /** Bir scraper'ın bulduğu altyazı dosyası: VTT/SRT bağlantısı, dil kodu ve görünen adı. */
-data class NuvioSub(val url: String, val lang: String = "", val label: String = "")
+data class NuvioSub(val url: String, val lang: String = "", val label: String = "", val hdrs: Map<String, String> = emptyMap())
 
 /** Bir Nuvio scraper'ının bulduğu akış: adres + sunucunun istediği başlıklar + altyazılar. */
 data class NuvioStream(val name: String, val url: String, val quality: String, val headers: Map<String, String>, val subtitles: List<NuvioSub> = emptyList()) {
@@ -188,6 +188,27 @@ object Nuvio {
     private val resolveCache = java.util.concurrent.ConcurrentHashMap<String, ResolveCache>()
     private const val RESOLVE_CACHE_MS = 10 * 60_000L
 
+    /** Sağlayıcı çağrı biçimi (NuvioTV ile aynı): sayısal kimlik, tür "movie"/"tv", sezon/bölüm gerçek değerler (filmde null). */
+    private data class CallArgs(val id: String, val mediaType: String, val season: Int?, val episode: Int?)
+
+    private fun parseCallArgs(vid: String, type: String): CallArgs {
+        val parts = vid.trim().split(':')
+        val prefix = parts.getOrNull(0)?.lowercase()
+        // Anime mutlak bölüm kimlikleri: kitsu:6448:68 → sezon null, bölüm 68
+        if (parts.size == 3 && prefix in setOf("kitsu", "mal", "anilist", "anidb")) {
+            val ep = parts[2].toIntOrNull()
+            if (ep != null && parts[1].toLongOrNull() != null) return CallArgs(parts[1], "tv", null, ep)
+        }
+        // Bölüm kimlikleri kimlik:sezon:bölüm biçimindedir: tmdb:337372:1:2 → 337372, S1E2
+        if (parts.size >= 4) {
+            val s = parts[2].toIntOrNull(); val e = parts[3].toIntOrNull()
+            if (s != null && e != null) return CallArgs(parts[1], "tv", s, e)
+        }
+        val id = if (parts.size >= 2 && prefix in setOf("tmdb", "movie", "series")) parts[1] else vid
+        val mt = if (type == "series") "tv" else "movie"
+        return CallArgs(id, mt, null, null)
+    }
+
     /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar.
      *  [base], içeriğin geldiği katalog eklentisinin adresidir: güncellemeden önce kurulan katalogların
      *  kardeş izleme eklentisi hesabı bulunmayabilir; o zaman kardeş adres geçici olarak kullanılır. */
@@ -221,6 +242,7 @@ object Nuvio {
         return when {
             "4k" in s || "2160" in s -> 4000
             "1080" in s || "fhd" in s -> 1080
+            "800" in s -> 800
             "720" in s || "hd" in s -> 720
             "480" in s -> 480
             "360" in s -> 360
@@ -256,7 +278,9 @@ object Nuvio {
                 }
                 val loaded = (evalJs(v, "window.__akayScrapers.length").trim().toIntOrNull() ?: 0)
                 if (loaded == 0) return@withContext emptyList<JsonObject>() to "sağlayıcı betikleri çalıştırılamadı (0/${scripts.size} yüklendi, WebView: ${webViewVer()})"
-                val jsVid = g.toJson(vid); val jsType = g.toJson(type)
+                val call = parseCallArgs(vid, type)
+                val jsVid = g.toJson(call.id); val jsType = g.toJson(call.mediaType)
+                val jsSeason = g.toJson(call.season); val jsEpisode = g.toJson(call.episode)
                 val run = ++runId
                 v.evaluateJavascript("window.__akayRun=$run;", null)
                 // Tüm sağlayıcıların bitmesi beklenmez: ilk akışlar bulunduktan 4 sn sonra
@@ -265,7 +289,7 @@ object Nuvio {
                 val call = "(function(){ var N=$run; var n=window.__akayScrapers.length; var flat=[]; var seen=0; var withS=0; var foundAt=0; var finished=false;" +
                     "function finish(){ if(finished||window.__akayRun!==N) return; finished=true; window.__akayStats={total:n,withStreams:withS}; window.__akayDone=JSON.stringify(flat); }" +
                     "function one(f){ return new Promise(function(res){ var done=false; var t=setTimeout(function(){ if(!done){done=true; res([]);} },12000);" +
-                    "Promise.resolve().then(function(){ return f($jsVid,$jsType,0,0); }).then(function(r){ if(!done){done=true; clearTimeout(t); res(Array.isArray(r)?r:[]);} })" +
+                    "Promise.resolve().then(function(){ return f($jsVid,$jsType,$jsSeason,$jsEpisode); }).then(function(r){ if(!done){done=true; clearTimeout(t); res(Array.isArray(r)?r:[]);} })" +
                     ".catch(function(){ if(!done){done=true; clearTimeout(t); res([]);} }); }); }" +
                     "window.__akayScrapers.forEach(function(f){ one(f).then(function(r){ if(window.__akayRun!==N||finished) return;" +
                     "if(r.length>0){ if(foundAt===0) foundAt=Date.now(); withS++; } flat=flat.concat(r); seen++;" +

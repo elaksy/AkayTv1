@@ -71,6 +71,9 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -96,7 +99,7 @@ data class QItem(val title: String, val url: String, val key: String, val epgId:
 data class PlayReq(
     val title: String, val url: String, val key: String, val live: Boolean,
     val epgStreamId: String? = null, val channel: String = "", val queue: List<QItem> = emptyList(),
-    val cats: List<Pair<String, String>> = emptyList()
+    val cats: List<Pair<String, String>> = emptyList(), val alts: List<NuvioStream> = emptyList()
 )
 
 /** Picture-in-picture durumu (MainActivity ile paylaşılır). */
@@ -289,6 +292,41 @@ private fun negotiateStream(raw: String, candidates: List<String>): StreamInfo {
 
 private class Opt(val label: String, val sel: Boolean, val act: () -> Unit)
 
+/** Altyazı istekleri için varsayılan kimlik (NuvioTV masaüstü Chrome kimliğiyle aynı). */
+private const val SubUaDefault =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+/**
+ * Altyazı isteklerini akışın değil altyazının kendi başlıklarıyla açan veri kaynağı (NuvioTV davranışı):
+ * sağlayıcı her altyazıya ayrı başlık verebilir; başlık yoksa akışın başlıkları kullanılır.
+ */
+private class SubRoutingFactory(val base: DataSource.Factory) : DataSource.Factory {
+    @Volatile var subHdrs: Map<String, Map<String, String>> = emptyMap()
+    @Volatile var subUa: String = SubUaDefault
+    override fun createDataSource(): DataSource = SubRoutingSource(base, this)
+}
+
+private class SubRoutingSource(private val base: DataSource.Factory, private val owner: SubRoutingFactory) : DataSource {
+    private var d: DataSource = base.createDataSource()
+    private val tls = mutableListOf<TransferListener>()
+    override fun addTransferListener(transferListener: TransferListener) { tls += transferListener }
+    override fun open(dataSpec: DataSpec): Long {
+        val key = dataSpec.uri.toString()
+        val hdrs = owner.subHdrs[key] ?: owner.subHdrs[key.substringBefore('?')]
+        d = if (hdrs != null) {
+            val f = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+            f.setDefaultRequestProperties(hdrs)
+            f.setUserAgent(hdrs.entries.firstOrNull { it.key.equals("user-agent", true) }?.value ?: owner.subUa)
+            f.createDataSource()
+        } else base.createDataSource()
+        tls.forEach { d.addTransferListener(it) }
+        return d.open(dataSpec)
+    }
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int = d.read(buffer, offset, length)
+    override fun getUri(): Uri? = d.uri
+    override fun close() = d.close()
+}
+
 private val AspectNames = listOf("Sığdır", "Doldur", "Yakınlaştır", "16:9", "4:3")
 
 @Composable
@@ -330,8 +368,9 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
         val to = pf.int("connTimeout", 15) * 1000
         DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(to).setReadTimeoutMs(to).setUserAgent(uaList[0])
     }
+    val subFactory = remember { SubRoutingFactory(httpF) }
     val exo = remember {
-        val http = httpF
+        val http = subFactory
         val maxMs = pf.int("bufferSec", 50) * 1000
         val lc = DefaultLoadControl.Builder()
             .setBufferDurationsMs(minOf(15000, maxMs), maxMs, minOf(2500, maxMs), minOf(5000, maxMs)).build()
@@ -362,6 +401,10 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
     var behind by remember { mutableStateOf(false) }
     var retry by remember { mutableIntStateOf(0) }
     var ended by remember { mutableIntStateOf(0) }
+    // Açılışta ilk kare görünmeden kaynak hata verir veya takılırsa sıradaki kaynak otomatik denenir (NuvioTV davranışı).
+    var altStreams by remember { mutableStateOf(req.alts) }
+    var altIdx by remember(cur.key) { mutableIntStateOf(0) }
+    var started by remember { mutableStateOf(false) }
     var tracks by remember { mutableStateOf(Tracks.EMPTY) }
     var controls by remember { mutableStateOf(true) }
     var touch by remember { mutableIntStateOf(0) }
@@ -409,6 +452,8 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
         }
         val b = MediaItem.Builder().setUri(cleanUrl)
         if (!forCast && q.key == cur.key) {
+            // Altyazı istekleri kendi başlıklarıyla açılır; sağlayıcı başlık vermediyse akışın başlıkları kullanılır.
+            subFactory.subHdrs = q.subs.associate { it.url to it.hdrs.ifEmpty { hdrs } }
             // Altyazılar: önce kullanıcının yüklediği dosya, sonra sağlayıcının bulduğu VTT/SRT bağlantıları.
             // Sağlayıcı altyazıları da akışla aynı başlıkları (Referer vb.) isteyebilir.
             val confs = mutableListOf<MediaItem.SubtitleConfiguration>()
@@ -475,12 +520,13 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
                     buffering = false; hud = ""
                     err = "Bu bölüm için oynatma adresi bulunamadı." + (res.note.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: "")
                     errTick++
-                } else loadItem(q.copy(url = s.toRaw(), subs = s.subtitles))
+                } else { altStreams = res.streams.drop(1); loadItem(q.copy(url = s.toRaw(), subs = s.subtitles)) }
             }
             return
         }
         Diag.log("oynatıcı", "kaynak açılıyor ${Diag.safe(q.url)}")
         cur = q; err = null; probeInfo = ""; streamInfo = null; retry = 0; attempt = 0; activeUa = ""
+        started = false
         buffering = true
         val generation = ++resolveGeneration
         resolveScope.launch {
@@ -499,6 +545,18 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             val item = mi(q, p === cast)
             if (start > 0) p.setMediaItem(item, start) else p.setMediaItem(item)
             p.prepare(); p.play()
+            // Kaynak açılışta takılı kalırsa (hata üretmeden) sıradaki kaynağa geç.
+            val watchGen = generation
+            resolveScope.launch {
+                kotlinx.coroutines.delay(20_000)
+                if (watchGen != resolveGeneration) return@launch
+                if (!started && altIdx < altStreams.size && active !== cast) {
+                    val a = altStreams[altIdx]
+                    altIdx++
+                    Diag.log("oynatıcı", "kaynak zamanında açılmadı, sıradaki deneniyor: " + Diag.safe(a.url))
+                    loadItem(cur.copy(url = a.toRaw(), subs = a.subtitles))
+                }
+            }
         }
     }
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -537,7 +595,7 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             override fun onIsPlayingChanged(isPlaying: Boolean) { playing = isPlaying }
             override fun onPlaybackStateChanged(state: Int) {
                 buffering = state == Player.STATE_BUFFERING
-                if (state == Player.STATE_READY) { err = null; retry = 0 }
+                if (state == Player.STATE_READY) { err = null; retry = 0; started = true }
                 if (state == Player.STATE_ENDED) ended++
             }
             override fun onTracksChanged(t: Tracks) { tracks = t }
@@ -549,6 +607,14 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
                     attempt++
                     activeUa = uaList[attempt.coerceIn(0, uaList.lastIndex)]
                     fmtTick++; return
+                }
+                // İlk kare görünmeden başarısız olan kaynak için sıradaki kaynak otomatik denenir.
+                if (!started && altIdx < altStreams.size && active !== cast) {
+                    val a = altStreams[altIdx]
+                    altIdx++
+                    Diag.log("oynatıcı", "kaynak açılmadı, sıradaki deneniyor: " + Diag.safe(a.url))
+                    loadItem(cur.copy(url = a.toRaw(), subs = a.subtitles))
+                    return
                 }
                 buffering = false
                 err = errText(error); behind = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW; errTick++ }

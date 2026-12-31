@@ -349,7 +349,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
     }
     val cat = catState.value
 
-    fun startPlay(item: Item, url: String, title: String, key: String = item.key, queue: List<QItem> = emptyList(), subs: List<NuvioSub> = emptyList()) {
+    fun startPlay(item: Item, url: String, title: String, key: String = item.key, queue: List<QItem> = emptyList(), subs: List<NuvioSub> = emptyList(), alts: List<NuvioStream> = emptyList()) {
         if (url.isBlank()) {
             // Stremio katalogları yalnızca bilgi taşır; oynatma adresini Nuvio biçimli eklentiler bulur.
             // Bölümlerde anahtar "EP:..." biçimindedir ve içindeki kimlik sezon/bölüm bilgisini de taşır.
@@ -393,7 +393,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
         val used = q.map { it.cat }.toSet()
         val pcats = if (item.kind == Kind.LIVE && queue.isEmpty()) liveCats.filter { it.id in used }.map { it.id to it.name } else emptyList()
         playApi = apis[item.acc]
-        play = PlayReq(title, url, key, item.kind == Kind.LIVE, if (item.kind == Kind.LIVE && apis[item.acc] != null) item.id else null, item.title, q, pcats)
+        play = PlayReq(title, url, key, item.kind == Kind.LIVE, if (item.kind == Kind.LIVE && apis[item.acc] != null) item.id else null, item.title, q, pcats, alts)
     }
     fun open(item: Item) { if (item.kind == Kind.LIVE) startPlay(item, item.url, item.title) else detail = item }
 
@@ -409,7 +409,7 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                     pk.streams.forEach { s ->
                         Row(
                             Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(CardBg)
-                                .clickable { streamPick = null; startPlay(pk.item, s.toRaw(), pk.title, pk.key, pk.queue, s.subtitles) }.padding(10.dp),
+                                .clickable { streamPick = null; startPlay(pk.item, s.toRaw(), pk.title, pk.key, pk.queue, s.subtitles, pk.streams.filterNot { it.url == s.url }) }.padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("▶", fontSize = 14.sp)

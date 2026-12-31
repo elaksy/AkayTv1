@@ -1,3 +1,6 @@
+• Düzeltme: Sağlayıcı çağrı biçimi NuvioTV ile aynı yapıldı — kimlik "337372" olarak ayrıştırılır, dizi türü "tv" gönderilir, sezon/bölüm gerçek değerlerle iletilir (filmlerde boş); anime mutlak bölüm kuralı eklenir. Kaynak bulunamayan içeriklerin ana nedeni buydu
+• Yeni: Seçilen kaynak açılmazsa ya da 20 sn içinde ilk kare görünmezse sıradaki kaynak otomatik denenir (NuvioTV davranışı)
+• Yeni: Altyazı istekleri kendi başlıklarıyla açılır (sağlayıcı her altyazıya ayrı başlık verebilir); adres içindeki kullanıcı adı/şifre Basic kimliğe çevrilir; http(s) dışı ve bozuk adresler elenir; 800p kalite sıralaması eklenir
 • Düzeltme: Eklenti aramasında yazı yazarken ilk harften sonra kutunun odağı kaybetmesi — arama çubuğu tek örnek olarak en üstte durur
 • Düzeltme: Eklenti aramasında aynı içerik birden çok kategorideyken oluşan çökme — sonuçlar tekrarsız listelenir
 • Değişiklik: Eklenti aramasında mikrofon arama çubuğunun içinde (sağda) durur; cihaz desteklemiyorsa uyarı gösterir
