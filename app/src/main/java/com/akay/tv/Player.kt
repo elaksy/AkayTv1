@@ -86,9 +86,13 @@ import androidx.mediarouter.app.MediaRouteButton
 import com.google.android.gms.cast.framework.CastButtonFactory
 import com.google.android.gms.cast.framework.CastContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -241,6 +245,98 @@ private fun describeStream(headRaw: String, contentType: String, finalUrl: Strin
     }
 }
 
+/**
+ * Altyazı gövdesinin ilk baytlarından gerçek biçimi tanır. Uzantıya güvenmek hataya açık: sağlayıcılar
+ * altyazıyı uzantısız ya da yanlış uzantılı adresten sunabilir; dosya seçicinin verdiği adreste ise çoğu
+ * zaman uzantı hiç yoktur. Yanlış MIME, altyazının hiç görünmemesinin başlıca nedenidir.
+ */
+private fun subMimeFromHead(head: String): String? {
+    val h = head.trimStart('\uFEFF', ' ', '\r', '\n', '\t')
+    return when {
+        h.startsWith("WEBVTT", true) -> MimeTypes.TEXT_VTT
+        h.startsWith("[Script Info]", true) -> MimeTypes.TEXT_SSA
+        h.startsWith("<tt", true) || (h.startsWith("<?xml", true) && h.contains("<tt", true)) -> MimeTypes.APPLICATION_TTML
+        Regex("\\d{1,2}:\\d{2}:\\d{2},\\d{3}\\s*-->").containsMatchIn(h) -> MimeTypes.APPLICATION_SUBRIP
+        Regex("\\d{1,2}:\\d{2}:\\d{2}\\.\\d{3}\\s*-->").containsMatchIn(h) -> MimeTypes.TEXT_VTT
+        else -> null
+    }
+}
+
+/** Content-Type başlığından altyazı MIME'ı: gövdeden sonra gelen ikinci güvenilir ipucu. */
+private fun subMimeFromContentType(ct: String): String? = when {
+    ct.contains("vtt") -> MimeTypes.TEXT_VTT
+    ct.contains("ttml") || ct.contains("dfxp") -> MimeTypes.APPLICATION_TTML
+    ct.contains("subrip") || ct.contains("srt") -> MimeTypes.APPLICATION_SUBRIP
+    ct.contains("ssa") || ct.contains("ass") -> MimeTypes.TEXT_SSA
+    else -> null
+}
+
+/** Son çare uzantı ipucu: biçim içerikten okunamadığında kullanılır. */
+private fun subMimeFromUrl(url: String): String {
+    val nm = url.substringBefore('#').substringBefore('?').lowercase()
+    return when {
+        nm.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+        nm.endsWith(".ass") || nm.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+        nm.endsWith(".ttml") || nm.endsWith(".xml") || nm.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+        else -> MimeTypes.APPLICATION_SUBRIP
+    }
+}
+
+/** Cast alıcısı için uzantı ipucu: ön kontrolde tür okunamadığında son çare olarak kullanılır. */
+private fun castMimeFromUrl(url: String): String {
+    val path = url.substringBefore('#').substringBefore('?').lowercase()
+    return when {
+        path.endsWith(".m3u8") -> MimeTypes.APPLICATION_M3U8
+        path.endsWith(".mpd") -> "application/dash+xml"
+        else -> MimeTypes.VIDEO_MP4
+    }
+}
+
+/** Cihazdan yüklenen altyazı dosyasının ilk baytlarından biçimini okur. */
+private fun localSubMime(ctx: Context, uri: Uri): String? = try {
+    ctx.contentResolver.openInputStream(uri)?.use { s ->
+        val buf = ByteArray(512)
+        var n = 0
+        while (n < buf.size) { val r = s.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+        if (n > 0) subMimeFromHead(String(buf, 0, n, Charsets.UTF_8)) else null
+    }
+} catch (e: Exception) { null }
+
+/** Altyazı biçim yoklaması için kısa zaman aşımlı istemci: yavaş sunucu oynatma başlangıcını bekletmesin. */
+private val subProbeClient = okhttp3.OkHttpClient.Builder()
+    .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+    .readTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+    .build()
+
+/**
+ * Sağlayıcı altyazısının ilk baytlarını kendi başlıklarıyla (yoksa akışın başlıklarıyla) indirip gerçek
+ * biçimini döndürür. Biçim anlaşılamazsa null döner; çağıran uzantı ipucuna düşer.
+ */
+private fun probeSubMime(url: String, hdrs: Map<String, String>): String? = try {
+    val rb = okhttp3.Request.Builder().url(url)
+        .header("User-Agent", hdrs.entries.firstOrNull { it.key.equals("user-agent", true) }?.value?.takeIf { it.isNotBlank() } ?: SubUaDefault)
+    hdrs.forEach { (k, v) -> if (!k.equals("user-agent", true)) rb.header(k, v) }
+    subProbeClient.newCall(rb.build()).execute().use { r ->
+        if (!r.isSuccessful) return null
+        val ct = r.header("Content-Type").orEmpty().substringBefore(';').trim().lowercase()
+        val head = r.body?.source()?.let { src -> try { src.request(256); src.buffer.snapshot().utf8().take(256) } catch (e: Exception) { "" } }.orEmpty()
+        subMimeFromHead(head) ?: subMimeFromContentType(ct)
+    }
+} catch (e: Exception) { null }
+
+/** Tüm sağlayıcı altyazılarının biçimini paralel yoklar; her yoklama 8 sn ile sınırlıdır. */
+private suspend fun probeSubMimes(subs: List<NuvioSub>, streamHdrs: Map<String, String>): Map<String, String> {
+    if (subs.isEmpty()) return emptyMap()
+    return try {
+        coroutineScope {
+            subs.map { s ->
+                async(Dispatchers.IO) { withTimeoutOrNull(8000L) { probeSubMime(s.url, s.hdrs.ifEmpty { streamHdrs }) }?.let { s.url to it } }
+            }.awaitAll().filterNotNull().toMap()
+        }
+    } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e }
+    catch (e: Exception) { emptyMap() }
+}
+
 /** GET isteğiyle yalnızca yanıt başlıklarını ve ilk 256 baytı okur; gövdenin tamamını indirmez. */
 private fun inspectStream(raw: String, ua: String, range: Boolean = true): StreamInfo {
     var usedUa = ua
@@ -381,7 +477,7 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             trackSelectionParameters = trackSelectionParameters.buildUpon()
                 .setPreferredAudioLanguage(pf.str("audioLang", "tr").ifBlank { null })
                 .setPreferredTextLanguage(pf.str("subLang", "tr").ifBlank { null })
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !pf.bool("subOn", false))
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !pf.bool("subOn", true))
                 .build()
         }
     }
@@ -423,6 +519,8 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
     val topFr = remember { FocusRequester() }
     var hud by remember { mutableStateOf("") }
     var extSub by remember { mutableStateOf<Uri?>(null) }
+    var extSubMime by remember { mutableStateOf<String?>(null) }          // yüklenen altyazının ilk baytlarından okunan biçimi
+    var subMimes by remember { mutableStateOf(mapOf<String, String>()) }  // sağlayıcı altyazılarının içerikten okunan biçimleri (adres → MIME)
     var subShift by remember { mutableStateOf(0L) }       // dosyadan yüklenen altyazının gecikmesi (ms)
     var boostMb by remember { mutableStateOf(0) }          // ses artırma (milibel)
     var enhancer by remember { mutableStateOf<android.media.audiofx.LoudnessEnhancer?>(null) }
@@ -459,25 +557,15 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             val confs = mutableListOf<MediaItem.SubtitleConfiguration>()
             val sub = extSub?.let { shiftedSubtitle(ctx, it, subShift) }
             if (sub != null) {
-                val nm = (sub.lastPathSegment ?: "").substringBefore('?').lowercase()
-                val mt = when {
-                    nm.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-                    nm.endsWith(".ass") || nm.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-                    nm.endsWith(".ttml") || nm.endsWith(".xml") || nm.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
-                    else -> MimeTypes.APPLICATION_SUBRIP
-                }
+                // Biçim, dosya yüklenirken ilk baytlarından okundu (extSubMime); okunamadıysa uzantı yalnızca son çaredir.
+                val mt = extSubMime ?: subMimeFromUrl(sub.toString())
                 confs += MediaItem.SubtitleConfiguration.Builder(sub).setMimeType(mt).setLanguage("tr")
                     .setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
             }
             q.subs.forEach { s ->
                 runCatching {
-                    val nm = s.url.substringBefore('?').lowercase()
-                    val mt = when {
-                        nm.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-                        nm.endsWith(".ass") || nm.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-                        nm.endsWith(".ttml") || nm.endsWith(".xml") || nm.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
-                        else -> MimeTypes.APPLICATION_SUBRIP
-                    }
+                    // Biçim, kaynak açılırken altyazının ilk baytlarından okundu (subMimes); okunamadıysa uzantı yedeği kalır.
+                    val mt = subMimes[s.url] ?: subMimeFromUrl(s.url)
                     val cb = MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mt)
                         .setLanguage(s.lang.ifBlank { "und" })
                     if (s.label.isNotBlank()) cb.setLabel(s.label)
@@ -489,12 +577,8 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             if (confs.isNotEmpty()) b.setSubtitleConfigurations(confs)
         }
         if (forCast) {
-            val path = cleanUrl.substringBefore('?').lowercase()
-            when {
-                path.endsWith(".m3u8") -> b.setMimeType(MimeTypes.APPLICATION_M3U8)
-                path.endsWith(".mpd") -> b.setMimeType("application/dash+xml")
-                else -> b.setMimeType(MimeTypes.VIDEO_MP4)
-            }
+            // Cast alıcısı da uzantı tahmini yerine ön kontrolde okunan gerçek türü kullanır; ön kontrol yoksa uzantı yedeği kalır.
+            b.setMimeType(plan?.mime ?: castMimeFromUrl(cleanUrl))
         }
         // Uzantısı olmayan HLS/DASH adreslerinde türü ExoPlayer'ın tahminine bırakma; sunucudan okuduğumuz türü açıkça ver.
         else plan?.mime?.let { b.setMimeType(it) }
@@ -536,10 +620,18 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             val p = active
             // Önce küçük bir ön istekle kaynağın ne döndürdüğünü öğren: doğrudan video mu, uzantısız HLS master listesi mi,
             // yoksa yanlış istek kimliğine verilmiş bir 403 mü? Yanıt başlığı ve ilk baytlar gerçek türü belirler.
-            val info = withContext(Dispatchers.IO) { negotiateStream(q.url, uaList) }
+            // Sağlayıcı altyazılarının biçimi de aynı anda paralel yoklanır: uzantı tahmini yerine içerikten okunur.
+            val (info, probed) = coroutineScope {
+                val (_, shdrs) = splitHeaders(q.url)
+                val todo = q.subs.filter { subMimes[it.url] == null }
+                val a = async(Dispatchers.IO) { negotiateStream(q.url, uaList) }
+                val b = async(Dispatchers.IO) { probeSubMimes(todo, shdrs) }
+                a.await() to b.await()
+            }
             if (generation != resolveGeneration) return@launch
             streamInfo = info
             probeInfo = info.summary
+            if (probed.isNotEmpty()) subMimes = subMimes + probed
             activeUa = if (info.ok) info.ua else uaList[0]
             Diag.log("oynatıcı", "ön kontrol · ${info.summary} · tür=${info.mime ?: "-"} · ${if (info.ua == uaList[0]) "varsayılan kimlik" else "alternatif kimlik"}")
             val item = mi(q, p === cast)
@@ -562,10 +654,14 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
     val subPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             extSub = uri
-            val at = exo.currentPosition
-            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
-            exo.setMediaItem(mi(cur, false), at); exo.prepare(); exo.play()
-            hud = "💬 Altyazı yüklendi"
+            resolveScope.launch {
+                // Dosyanın biçimi ilk baytlarından okunur; SAF adreslerinde uzantı ya yoktur ya da güvenilmez.
+                extSubMime = withContext(Dispatchers.IO) { localSubMime(ctx, uri) }
+                val at = exo.currentPosition
+                exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build()
+                exo.setMediaItem(mi(cur, false), at); exo.prepare(); exo.play()
+                hud = "💬 Altyazı yüklendi"
+            }
         }
     }
     fun seekBy(ms: Long) {

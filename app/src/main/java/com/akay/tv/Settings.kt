@@ -417,7 +417,7 @@ fun SettingsScreen(st: AppState, profile: Profile, cat: Catalog?, onSwitch: () -
             }
             "subs" -> {
                 Group("💬 Altyazı") {
-                    SetSwitch(pf, "subOn", false, "Altyazıyı varsayılan aç")
+                    SetSwitch(pf, "subOn", true, "Altyazıyı varsayılan aç")
                     SetSwitch(pf, "subOnMute", false, "Sessize alınca otomatik altyazı", "Cihaz sesi 0 iken altyazı açılır")
                     SetLang(pf, "subLang", "tr", "Tercih edilen altyazı dili")
                     SetStepper(pf, "subSize", 100, 60, 200, 10, "Altyazı boyutu", "%")
