@@ -52,6 +52,17 @@ fun DetailScreen(item: Item, st: AppState, profile: Profile, api: MediaApi?, onB
             try { eps = withContext(Dispatchers.IO) { api.episodes(item.id) }; season = eps.firstOrNull()?.season ?: 1 } catch (e: Exception) { err = e.message }
         }
     }
+    // Stremio katalog içeriğinde oynatma adresi Nuvio eklentilerinden bulunur; kullanıcı detayı
+    // incelerken kaynaklar arka planda aranır. "Oynat"a basıldığında sonuç önbellekten anında gelir.
+    val addonBase = (api as? AddonApi)?.base.orEmpty()
+    LaunchedEffect(item.key, eps, season) {
+        if (api is AddonApi && item.url.isBlank() && item.kind != Kind.LIVE) {
+            val vid = if (item.kind == Kind.SERIES) eps.filter { it.season == season }.firstOrNull()?.id.orEmpty() else item.id
+            if (vid.isNotBlank()) try {
+                withContext(Dispatchers.IO) { Nuvio.resolve(ctx, st, vid, if (item.kind == Kind.SERIES) "series" else "movie", addonBase) }
+            } catch (e: Exception) { }
+        }
+    }
     val isGroup = item.from == "grp" && GroupStore.m[item.id].orEmpty().isNotEmpty()
     val gSeries = item.kind == Kind.SERIES
     val ordered = remember(item.id) { GroupStore.m[item.id].orEmpty().sortedWith(compareBy({ parseTitle(it.title, gSeries).season }, { parseTitle(it.title, gSeries).num })) }

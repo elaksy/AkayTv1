@@ -183,10 +183,19 @@ object Nuvio {
         if (list.isEmpty()) null else list.joinToString("; ") { "${it.name}=${it.value}" }
     } catch (e: Exception) { null }
 
+    /** Kısa süreli sonuç önbelleği: aynı içerik tekrar açıldığında tarama yapılmadan hemen oynatılır. */
+    private data class ResolveCache(val streams: List<NuvioStream>, val note: String, val at: Long)
+    private val resolveCache = java.util.concurrent.ConcurrentHashMap<String, ResolveCache>()
+    private const val RESOLVE_CACHE_MS = 10 * 60_000L
+
     /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar.
      *  [base], içeriğin geldiği katalog eklentisinin adresidir: güncellemeden önce kurulan katalogların
      *  kardeş izleme eklentisi hesabı bulunmayabilir; o zaman kardeş adres geçici olarak kullanılır. */
     suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String, base: String = ""): NuvioResult {
+        val ck = "$vid|$type|$base"
+        resolveCache[ck]?.takeIf { System.currentTimeMillis() - it.at < RESOLVE_CACHE_MS }?.let {
+            return NuvioResult(it.streams, it.note)
+        }
         val plugins = st.accounts.filter { it.type == "addon" && st.prefs.bool("accOn_${it.id}", true) }
             .filter { runCatching { AddonApi(it).isPlugin() }.getOrDefault(false) }
         val extra = if (base.isNotBlank()) AddonApi.siblingPlugin(base)?.takeIf { cand ->
@@ -202,7 +211,9 @@ object Nuvio {
         }
         val seen = LinkedHashSet<String>()
         val streams = all.filter { seen.add(it.url) }.sortedByDescending { qualityScore(it.quality) }
-        return NuvioResult(streams, if (streams.isEmpty()) notes.joinToString(" · ") else "")
+        val res = NuvioResult(streams, if (streams.isEmpty()) notes.joinToString(" · ") else "")
+        if (streams.isNotEmpty()) resolveCache[ck] = ResolveCache(streams, res.note, System.currentTimeMillis())
+        return res
     }
 
     private fun qualityScore(q: String): Int {
@@ -248,17 +259,17 @@ object Nuvio {
                 val jsVid = g.toJson(vid); val jsType = g.toJson(type)
                 val run = ++runId
                 v.evaluateJavascript("window.__akayRun=$run;", null)
-                // Tüm sağlayıcıların bitmesi beklenmez: ilk akışlar bulunduktan 6 sn sonra
-                // sonuçlar alınır; her sağlayıcı da 15 sn ile sınırlanır. Böylece bekleme
+                // Tüm sağlayıcıların bitmesi beklenmez: ilk akışlar bulunduktan 4 sn sonra
+                // sonuçlar alınır; her sağlayıcı da 12 sn ile sınırlanır. Böylece bekleme
                 // "en yavaş sağlayıcı" kadar değil, "ilk sonuç" kadar olur.
                 val call = "(function(){ var N=$run; var n=window.__akayScrapers.length; var flat=[]; var seen=0; var withS=0; var foundAt=0; var finished=false;" +
                     "function finish(){ if(finished||window.__akayRun!==N) return; finished=true; window.__akayStats={total:n,withStreams:withS}; window.__akayDone=JSON.stringify(flat); }" +
-                    "function one(f){ return new Promise(function(res){ var done=false; var t=setTimeout(function(){ if(!done){done=true; res([]);} },15000);" +
+                    "function one(f){ return new Promise(function(res){ var done=false; var t=setTimeout(function(){ if(!done){done=true; res([]);} },12000);" +
                     "Promise.resolve().then(function(){ return f($jsVid,$jsType,0,0); }).then(function(r){ if(!done){done=true; clearTimeout(t); res(Array.isArray(r)?r:[]);} })" +
                     ".catch(function(){ if(!done){done=true; clearTimeout(t); res([]);} }); }); }" +
                     "window.__akayScrapers.forEach(function(f){ one(f).then(function(r){ if(window.__akayRun!==N||finished) return;" +
                     "if(r.length>0){ if(foundAt===0) foundAt=Date.now(); withS++; } flat=flat.concat(r); seen++;" +
-                    "var allDone=seen===n; var grace=foundAt>0&&(Date.now()-foundAt)>=6000;" +
+                    "var allDone=seen===n; var grace=foundAt>0&&(Date.now()-foundAt)>=4000;" +
                     "if(allDone||grace) finish(); }); });" +
                     "})();"
                 v.evaluateJavascript(call, null)

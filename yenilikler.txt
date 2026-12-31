@@ -1,3 +1,7 @@
+• Düzeltme: Eklenti aramasında yazı yazarken ilk harften sonra kutunun odağı kaybetmesi — arama çubuğu tek örnek olarak en üstte durur
+• Düzeltme: Eklenti aramasında aynı içerik birden çok kategorideyken oluşan çökme — sonuçlar tekrarsız listelenir
+• Değişiklik: Eklenti aramasında mikrofon arama çubuğunun içinde (sağda) durur; cihaz desteklemiyorsa uyarı gösterir
+• İyileştirme: İzleme kaynakları daha da hızlı — bulunan ilk akıştan sonra bekleme 4 sn'ye indi, sağlayıcı sınırı 12 sn, aynı içerik yeniden açıldığında önbellekten anında gelir (10 dk)
 • Yeni: Sağlayıcının bulduğu altyazılar (Türkçe dahil) oynatıcıya eklenir; altyazı listesi gruptaki tüm dilleri gösterir
 • Düzeltme: Dizi bölümlerinde kaynak seçilmesine rağmen oynatmanın başlamaması — bölüm adresleri de eklentilerden bulunur; sağlayıcı oturum çerezleri akışa eklenir
 • Yeni: İzleme kaynağı aranırken "aranıyor" penceresi; oynatıcıda yükleme göstergesi

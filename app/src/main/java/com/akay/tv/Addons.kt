@@ -79,18 +79,21 @@ fun AddonsScreen(st: AppState, cats: Map<String, Catalog>, onOpen: (Item) -> Uni
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Violet) }
         return
     }
-    // Arama: tüm eklentilerin tüm içerikleri arasında (Türkçe karakter duyarlı)
-    if (query.isNotBlank()) {
-        val q = query.lowercase(Locale("tr"))
-        val results = addons.flatMap { a ->
-            val cat = cats[a.id]
-            if (cat == null) emptyList() else Kind.values().flatMap { k -> cat.items[k].orEmpty() }
-                .filter { it.title.lowercase(Locale("tr")).contains(q) }
-                .map { a.name to it }
-        }
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
-            AddonSearchBar(query, { query = it }, voiceOk, ::voiceSearch)
-            Spacer(Modifier.height(10.dp))
+    // Arama çubuğu tek bir örnek olarak en üstte durur: yazı değişince dallar arasında
+    // geçiş yeniden oluşturulursa yazı kutusu odağını kaybediyordu (ilk harften sonra yazılamıyordu).
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        AddonSearchBar(query, { query = it }, voiceOk, ::voiceSearch)
+        Spacer(Modifier.height(10.dp))
+        if (query.isNotBlank()) {
+            // Arama: tüm eklentilerin tüm içerikleri arasında (Türkçe karakter duyarlı, tekrarsız).
+            // Aynı film birden çok kategoride olabilir; yinelenen anahtar çökmeye yol açıyordu.
+            val q = query.lowercase(Locale("tr"))
+            val results = addons.flatMap { a ->
+                val cat = cats[a.id]
+                if (cat == null) emptyList() else Kind.values().flatMap { k -> cat.items[k].orEmpty() }
+                    .filter { it.title.lowercase(Locale("tr")).contains(q) }
+                    .map { a.name to it }
+            }.distinctBy { it.second.key }
             if (results.isEmpty()) {
                 Column(Modifier.fillMaxWidth().padding(top = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("🔍", fontSize = 40.sp)
@@ -110,41 +113,39 @@ fun AddonsScreen(st: AppState, cats: Map<String, Catalog>, onOpen: (Item) -> Uni
                     }
                 }
             }
-        }
-        return
-    }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
-        AddonSearchBar(query, { query = it }, voiceOk, ::voiceSearch)
-        Spacer(Modifier.height(8.dp))
-        addons.forEach { a ->
-            val cat = cats[a.id] ?: return@forEach
-            if (cat.items.values.all { it.isEmpty() }) return@forEach
-            Spacer(Modifier.height(8.dp))
-            Text("🧩 ${a.name}", fontSize = 18.sp, fontWeight = FontWeight.Black)
-            if (a.url.isNotBlank()) Text(a.url, fontSize = 11.sp, color = Color.White.copy(alpha = 0.45f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            for (k in Kind.values()) {
-                val kcats = cat.cats[k].orEmpty().filter { c -> cat.items[k].orEmpty().any { it.catId == c.id } }
-                if (kcats.isEmpty()) continue
-                Spacer(Modifier.height(8.dp))
-                Text(KindNames[k].orEmpty(), fontSize = 14.sp, color = MaterialTheme.colorScheme.secondary)
-                kcats.forEach { c ->
-                    val its = cat.items[k].orEmpty().filter { it.catId == c.id }
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg)
-                            .tvFocus().clickable { sel = Triple(a.id, k, c.id) }.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(c.name, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("${its.size} içerik ›", fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f))
+        } else {
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                addons.forEach { a ->
+                    val cat = cats[a.id] ?: return@forEach
+                    if (cat.items.values.all { it.isEmpty() }) return@forEach
+                    Spacer(Modifier.height(8.dp))
+                    Text("🧩 ${a.name}", fontSize = 18.sp, fontWeight = FontWeight.Black)
+                    if (a.url.isNotBlank()) Text(a.url, fontSize = 11.sp, color = Color.White.copy(alpha = 0.45f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    for (k in Kind.values()) {
+                        val kcats = cat.cats[k].orEmpty().filter { c -> cat.items[k].orEmpty().any { it.catId == c.id } }
+                        if (kcats.isEmpty()) continue
+                        Spacer(Modifier.height(8.dp))
+                        Text(KindNames[k].orEmpty(), fontSize = 14.sp, color = MaterialTheme.colorScheme.secondary)
+                        kcats.forEach { c ->
+                            val its = cat.items[k].orEmpty().filter { it.catId == c.id }
+                            Spacer(Modifier.height(6.dp))
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CardBg)
+                                    .tvFocus().clickable { sel = Triple(a.id, k, c.id) }.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(c.name, Modifier.weight(1f), fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text("${its.size} içerik ›", fontSize = 12.sp, color = Color.White.copy(alpha = 0.55f))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(its, key = { it.key }) { m -> AddonTile(m) { onOpen(m) } }
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        items(its, key = { it.key }) { m -> AddonTile(m) { onOpen(m) } }
-                    }
+                    Spacer(Modifier.height(10.dp))
                 }
             }
-            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -181,20 +182,23 @@ private fun AddonTile(m: Item, onClick: () -> Unit) {
     }
 }
 
-/** Eklenti içeriklerinde arama çubuğu: yazıyla ve mikrofonla (diğer arama bölümleriyle aynı biçimde). */
+/** Eklenti içeriklerinde arama çubuğu: yazıyla ve mikrofonla (diğer arama bölümleriyle aynı biçimde).
+ *  Mikrofon çubuğun İÇİNDE (sağda) durur; her zaman görünür, cihaz desteklemiyorsa uyarı gösterir. */
 @Composable
 private fun AddonSearchBar(query: String, onQuery: (String) -> Unit, voiceOk: Boolean, onVoice: () -> Unit) {
     val vctx = LocalContext.current
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(
-            query, onQuery, Modifier.weight(1f), singleLine = true,
-            placeholder = { Text("Eklentilerde ara…", fontSize = 14.sp) },
-            trailingIcon = { if (query.isNotEmpty()) TextButton(onClick = { onQuery("") }) { Text("✕") } },
-            shape = RoundedCornerShape(14.dp)
-        )
-        Text("🎤", Modifier.padding(start = 6.dp).clip(RoundedCornerShape(12.dp)).tvFocus(12.dp).clickable {
-            if (voiceOk) onVoice()
-            else android.widget.Toast.makeText(vctx, "Sesli arama bu cihazda desteklenmiyor", android.widget.Toast.LENGTH_SHORT).show()
-        }.padding(horizontal = 8.dp, vertical = 10.dp), fontSize = 18.sp)
-    }
+    OutlinedTextField(
+        query, onQuery, Modifier.fillMaxWidth(), singleLine = true,
+        placeholder = { Text("Eklentilerde ara…", fontSize = 14.sp) },
+        trailingIcon = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (query.isNotEmpty()) TextButton(onClick = { onQuery("") }) { Text("✕") }
+                Text("🎤", Modifier.clip(RoundedCornerShape(10.dp)).tvFocus(10.dp).clickable {
+                    if (voiceOk) onVoice()
+                    else android.widget.Toast.makeText(vctx, "Sesli arama bu cihazda desteklenmiyor", android.widget.Toast.LENGTH_SHORT).show()
+                }.padding(horizontal = 6.dp, vertical = 4.dp), fontSize = 16.sp)
+            }
+        },
+        shape = RoundedCornerShape(14.dp)
+    )
 }
