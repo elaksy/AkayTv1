@@ -462,15 +462,26 @@ class AddonApi(private val a: Account) : MediaApi {
             if (authHdr != null && hdrs.keys.none { it.equals("Authorization", true) }) hdrs["Authorization"] = authHdr
             // Sağlayıcı oturumu çerez isteyebilir; scraper'ın biriktirdiği çerezler akışa eklenir.
             Nuvio.cookiesFor(url)?.takeIf { it.isNotBlank() }?.let { hdrs["Cookie"] = it }
-            val subs = r.get("subtitles")?.objs().orEmpty().mapNotNull { so ->
+            // Sağlayıcı altyazıları nesne ({url, lang, label}) ya da düz adres listesi olabilir.
+            val subs = r.get("subtitles")?.let { el ->
+                if (el.isJsonArray) el.asJsonArray.mapNotNull { e ->
+                    when {
+                        e.isJsonObject -> e.asJsonObject
+                        e.isJsonPrimitive -> JsonObject().apply { addProperty("url", e.asString) }
+                        else -> null
+                    }
+                } else emptyList()
+            }.orEmpty().mapNotNull { so ->
                 val u = so.str("url").ifBlank { so.str("link") }
                 if (u.isBlank() || !u.startsWith("http")) return@mapNotNull null
                 val sh = so.obj("headers")?.entrySet().orEmpty()
                     .associate { (k, v) -> k to (try { v?.asString ?: "" } catch (e: Exception) { "" }) }
                     .filterValues { it.isNotBlank() }
+                // Dil "Türkçe"/"Turkish"/"tr-TR" gibi de gelebilir; ExoPlayer'a standart kod ("tr") verilir.
+                val lg = Nuvio.langCode(so.str("lang").ifBlank { so.str("langCode").ifBlank { so.str("language") } })
                 NuvioSub(
                     u,
-                    so.str("lang").ifBlank { so.str("langCode").ifBlank { so.str("language") } },
+                    lg,
                     so.str("label").ifBlank { so.str("name").ifBlank { so.str("title") } },
                     sh
                 )
@@ -479,11 +490,7 @@ class AddonApi(private val a: Account) : MediaApi {
             // Dublaj/dil bilgisi akış adından ayrı alana çıkarılır: "… Türkçe Dublaj 1080p" → lang="tr".
             // Scraper açıkça dil verdiyse (lang/language) o kullanılır; kod değilse adlardan çözülür.
             val lgRaw = r.str("lang").ifBlank { r.str("language") }.trim()
-            val lang = when {
-                lgRaw.isEmpty() -> Nuvio.langFromName(nm)
-                lgRaw.length in 2..3 && lgRaw.all { it.isLetter() } -> lgRaw.lowercase()
-                else -> Nuvio.langFromName(lgRaw).ifBlank { Nuvio.langFromName(nm) }
-            }
+            val lang = Nuvio.langCode(lgRaw).ifBlank { Nuvio.langFromName(lgRaw) }.ifBlank { Nuvio.langFromName(nm) }
             NuvioStream(nm, url, r.str("quality"), hdrs, subs, lang = lang)
         }
         return streams to (if (streams.isEmpty()) note.ifBlank { "sağlayıcılar akış bulamadı" } else "")

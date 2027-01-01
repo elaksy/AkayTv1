@@ -260,7 +260,7 @@ object Nuvio {
         val dub = Regex("\\b(dublaj\\w*|dubbed|dub)\\b").containsMatchIn(s)
         val sub = Regex("\\b(altyaz\\w*|subtitled|subbed|subs?)\\b").containsMatchIn(s)
         val named = listOf(
-            "tr" to listOf("türkçe", "turkce", "türkce", "turkçe"),
+            "tr" to listOf("türkçe", "turkce", "türkce", "turkçe", "turkish"),
             "en" to listOf("ingilizce", "english"),
             "de" to listOf("almanca", "german", "deutsch"),
             "fr" to listOf("fransızca", "fransizca", "french"),
@@ -274,6 +274,91 @@ object Nuvio {
             named != null -> named
             else -> ""
         }
+    }
+
+    /** Dil değerini ISO-639-1 koduna çevirir: "Türkçe", "Turkish", "tur", "tr-TR" → "tr".
+     *  Sağlayıcılar altyazı/ses dilini her biçimde gönderebilir; ExoPlayer standart kod bekler.
+     *  Tanınmayan değerde boş döner. */
+    fun langCode(raw: String): String {
+        val s = raw.trim().lowercase().replace("\u0307", "")
+        if (s.isEmpty()) return ""
+        val w = s.replace('_', '-').substringBefore('-')
+        val byCode = mapOf(
+            "tr" to "tr", "tur" to "tr",
+            "en" to "en", "eng" to "en",
+            "de" to "de", "deu" to "de", "ger" to "de",
+            "fr" to "fr", "fra" to "fr", "fre" to "fr",
+            "es" to "es", "spa" to "es",
+            "it" to "it", "ita" to "it",
+            "pt" to "pt", "por" to "pt",
+            "ru" to "ru", "rus" to "ru",
+            "ar" to "ar", "ara" to "ar",
+            "fa" to "fa", "fas" to "fa", "per" to "fa",
+            "hi" to "hi", "hin" to "hi",
+            "ur" to "ur", "urd" to "ur",
+            "ja" to "ja", "jpn" to "ja",
+            "ko" to "ko", "kor" to "ko",
+            "zh" to "zh", "zho" to "zh", "chi" to "zh",
+            "nl" to "nl", "nld" to "nl", "dut" to "nl",
+            "pl" to "pl", "pol" to "pl",
+            "el" to "el", "ell" to "el", "gre" to "el",
+            "he" to "he", "heb" to "he",
+            "sv" to "sv", "swe" to "sv",
+            "no" to "no", "nor" to "no",
+            "da" to "da", "dan" to "da",
+            "fi" to "fi", "fin" to "fi",
+            "cs" to "cs", "ces" to "cs", "cze" to "cs",
+            "hu" to "hu", "hun" to "hu",
+            "ro" to "ro", "ron" to "ro", "rum" to "ro",
+            "bg" to "bg", "bul" to "bg",
+            "uk" to "uk", "ukr" to "uk",
+            "sr" to "sr", "srp" to "sr",
+            "hr" to "hr", "hrv" to "hr",
+            "sk" to "sk", "slk" to "sk", "slo" to "sk",
+            "sl" to "sl", "slv" to "sl",
+            "id" to "id", "ind" to "id",
+            "th" to "th", "tha" to "th",
+            "vi" to "vi", "vie" to "vi"
+        )
+        byCode[w]?.let { return it }
+        // Adla yazılmış diller (İngilizce/Türkçe adlar): "Turkish", "Türkçe", "English"…
+        val names = mapOf(
+            "turkish" to "tr", "türkçe" to "tr", "turkce" to "tr", "türk" to "tr", "turk" to "tr",
+            "english" to "en", "ingilizce" to "en",
+            "german" to "de", "deutsch" to "de", "almanca" to "de",
+            "french" to "fr", "français" to "fr", "fransızca" to "fr", "fransizca" to "fr",
+            "spanish" to "es", "español" to "es", "ispanyolca" to "es",
+            "italian" to "it", "italiano" to "it", "italyanca" to "it",
+            "portuguese" to "pt", "português" to "pt", "portekizce" to "pt",
+            "russian" to "ru", "rusça" to "ru", "rusca" to "ru",
+            "arabic" to "ar", "arapça" to "ar", "arapca" to "ar",
+            "persian" to "fa", "farsi" to "fa", "farsça" to "fa", "farsca" to "fa",
+            "hindi" to "hi", "urdu" to "ur",
+            "japanese" to "ja", "japonca" to "ja",
+            "korean" to "ko", "korece" to "ko",
+            "chinese" to "zh", "çince" to "zh", "cince" to "zh",
+            "dutch" to "nl", "flemenkçe" to "nl", "hollandaca" to "nl",
+            "polish" to "pl", "lehçe" to "pl", "polonyaca" to "pl",
+            "greek" to "el", "yunanca" to "el",
+            "hebrew" to "he", "ibranice" to "he", "i̇branice" to "he",
+            "swedish" to "sv", "isvecce" to "sv", "i̇sveççe" to "sv",
+            "norwegian" to "no", "norvecce" to "no", "norveççe" to "no",
+            "danish" to "da", "danca" to "da",
+            "finnish" to "fi", "fince" to "fi",
+            "czech" to "cs", "cekce" to "cs", "çekçe" to "cs",
+            "hungarian" to "hu", "macarca" to "hu",
+            "romanian" to "ro", "romence" to "ro",
+            "bulgarian" to "bg", "bulgarca" to "bg",
+            "ukrainian" to "uk", "ukraynaca" to "uk",
+            "serbian" to "sr", "sirpca" to "sr", "sırpça" to "sr",
+            "croatian" to "hr", "hirvatca" to "hr", "hırvatça" to "hr",
+            "slovak" to "sk", "slovakca" to "sk", "slovakça" to "sk",
+            "slovene" to "sl", "slovence" to "sl",
+            "indonesian" to "id", "endonezce" to "id",
+            "thai" to "th", "tayca" to "th",
+            "vietnamese" to "vi", "vietnamca" to "vi"
+        )
+        return names[s] ?: ""
     }
 
     private fun qualityScore(q: String): Int {

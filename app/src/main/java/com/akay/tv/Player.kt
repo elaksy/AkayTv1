@@ -124,12 +124,19 @@ private fun fmtTime(ms: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, sec) else "%02d:%02d".format(m, sec)
 }
 
-private fun trackLabel(f: Format, i: Int): String =
-    listOfNotNull(
-        f.label?.takeIf { it.isNotBlank() },
-        f.language?.takeIf { it != "und" }?.let { Locale(it).displayLanguage },
+private fun trackLabel(f: Format, i: Int): String {
+    // Dil adı önce gelir: sağlayıcının ham etiketi ("Sub 1", site adı vb.) Türkçe'yi gizlemesin.
+    val langName = f.language?.takeIf { it.isNotBlank() && !it.equals("und", true) }?.let { code ->
+        val norm = Nuvio.langCode(code).ifBlank { code }
+        val name = try { Locale(norm).displayLanguage } catch (e: Exception) { "" }
+        name.takeIf { it.isNotBlank() && !it.equals(norm, true) } ?: norm.uppercase()
+    }
+    return listOfNotNull(
+        langName,
+        f.label?.takeIf { it.isNotBlank() && !it.equals(langName, true) },
         f.channelCount.takeIf { it > 0 }?.let { "${it}ch" }
     ).joinToString(" • ").ifBlank { "Parça ${i + 1}" }
+}
 
 val CtlStyleNames = listOf("Hap", "Neon yuvarlak", "Cam çubuk", "Kare karo", "Minimal", "Bölmeli şerit")
 
@@ -567,7 +574,7 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
                     // Biçim, kaynak açılırken altyazının ilk baytlarından okundu (subMimes); okunamadıysa uzantı yedeği kalır.
                     val mt = subMimes[s.url] ?: subMimeFromUrl(s.url)
                     val cb = MediaItem.SubtitleConfiguration.Builder(Uri.parse(s.url)).setMimeType(mt)
-                        .setLanguage(s.lang.ifBlank { "und" })
+                        .setLanguage(Nuvio.langCode(s.lang).ifBlank { "und" })
                     if (s.label.isNotBlank()) cb.setLabel(s.label)
                     // Akışın Referer/User-Agent vb. başlıkları mi() içinde veri kaynağına
                     // zaten uygulanır; altyazı istekleri de aynı kaynaktan gider.
@@ -1374,9 +1381,19 @@ fun PlayerScreen(req: PlayReq, st: AppState, pid: String, api: MediaApi?, onClos
             }
             "audio" -> {
                 title = "Ses parçası"
-                items = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.map { g ->
-                    Opt(trackLabel(g.getTrackFormat(0), 0), g.isSelected) {
-                        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon().setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+                // Bir grupta birden çok ses parçası olabilir (örn. HLS'te İngilizce + Türkçe dublaj);
+                // hepsi listelenir ve seçilebilir. Eskiden yalnızca 0. parça gösterilip seçiliyordu.
+                val seen = mutableSetOf<String>()
+                items = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }.flatMap { g ->
+                    (0 until g.length).mapNotNull { i ->
+                        if (!g.isTrackSupported(i)) return@mapNotNull null
+                        val f = g.getTrackFormat(i)
+                        val lbl = trackLabel(f, i)
+                        if (!seen.add((f.language.orEmpty()) + "|" + lbl)) return@mapNotNull null
+                        Opt(lbl, g.isTrackSelected(i)) {
+                            exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+                                .setOverrideForType(TrackSelectionOverride(g.mediaTrackGroup, listOf(i))).build()
+                        }
                     }
                 }.mapIndexed { i, o -> if (o.label.startsWith("Parça")) Opt("Parça ${i + 1}", o.sel, o.act) else o } +
                     Opt("🔊 Ses artırma${if (boostMb > 0) " (+${boostMb / 100} dB)" else ""}…", false) { resolveScope.launch { delay(60); dialog = "boost" } }
