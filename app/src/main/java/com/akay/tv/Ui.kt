@@ -416,7 +416,8 @@ fun MainScreen(st: AppState, profile0: Profile, onSwitch: () -> Unit) {
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(s.name, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                if (s.quality.isNotBlank()) Text(s.quality, fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
+                                val meta = listOf(s.lang.uppercase(), s.quality).filter { it.isNotBlank() }.joinToString(" · ")
+                                if (meta.isNotBlank()) Text(meta, fontSize = 11.sp, color = Color.White.copy(alpha = 0.55f))
                             }
                         }
                     }

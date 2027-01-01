@@ -475,10 +475,16 @@ class AddonApi(private val a: Account) : MediaApi {
                     sh
                 )
             }.distinctBy { it.url }
-            NuvioStream(
-                r.str("title").ifBlank { r.str("name").ifBlank { r.str("quality").ifBlank { "Kaynak" } } },
-                url, r.str("quality"), hdrs, subs
-            )
+            val nm = r.str("title").ifBlank { r.str("name").ifBlank { r.str("quality").ifBlank { "Kaynak" } } }
+            // Dublaj/dil bilgisi akış adından ayrı alana çıkarılır: "… Türkçe Dublaj 1080p" → lang="tr".
+            // Scraper açıkça dil verdiyse (lang/language) o kullanılır; kod değilse adlardan çözülür.
+            val lgRaw = r.str("lang").ifBlank { r.str("language") }.trim()
+            val lang = when {
+                lgRaw.isEmpty() -> Nuvio.langFromName(nm)
+                lgRaw.length in 2..3 && lgRaw.all { it.isLetter() } -> lgRaw.lowercase()
+                else -> Nuvio.langFromName(lgRaw).ifBlank { Nuvio.langFromName(nm) }
+            }
+            NuvioStream(nm, url, r.str("quality"), hdrs, subs, lang = lang)
         }
         return streams to (if (streams.isEmpty()) note.ifBlank { "sağlayıcılar akış bulamadı" } else "")
     }

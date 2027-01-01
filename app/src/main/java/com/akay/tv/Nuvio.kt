@@ -25,8 +25,9 @@ import kotlin.coroutines.resume
 /** Bir scraper'ın bulduğu altyazı dosyası: VTT/SRT bağlantısı, dil kodu ve görünen adı. */
 data class NuvioSub(val url: String, val lang: String = "", val label: String = "", val hdrs: Map<String, String> = emptyMap())
 
-/** Bir Nuvio scraper'ının bulduğu akış: adres + sunucunun istediği başlıklar + altyazılar. */
-data class NuvioStream(val name: String, val url: String, val quality: String, val headers: Map<String, String>, val subtitles: List<NuvioSub> = emptyList()) {
+/** Bir Nuvio scraper'ının bulduğu akış: adres + sunucunun istediği başlıklar + altyazılar.
+ *  [lang]: akış adındaki dublaj/dil bilgisinden çıkarılan ses dili kodu ("tr", "en", …); bilinmiyorsa "". */
+data class NuvioStream(val name: String, val url: String, val quality: String, val headers: Map<String, String>, val subtitles: List<NuvioSub> = emptyList(), val lang: String = "") {
     /** Oynatıcının anladığı Kodi biçimi: "adres|Referer=X&User-Agent=Y" */
     fun toRaw(): String = if (headers.isEmpty()) url else url + "|" + headers.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
 }
@@ -211,7 +212,8 @@ object Nuvio {
         return CallArgs(id, mt, null, null)
     }
 
-    /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; kaliteye göre sıralar.
+    /** Kurulu ve açık Nuvio biçimli eklentilerden akış adreslerini toplar; tercih edilen ses diline,
+     *  ardından kaliteye göre sıralar.
      *  [base], içeriğin geldiği katalog eklentisinin adresidir: güncellemeden önce kurulan katalogların
      *  kardeş izleme eklentisi hesabı bulunmayabilir; o zaman kardeş adres geçici olarak kullanılır. */
     suspend fun resolve(ctx: Context, st: AppState, vid: String, type: String, base: String = ""): NuvioResult {
@@ -235,10 +237,43 @@ object Nuvio {
             list
         }
         val seen = LinkedHashSet<String>()
-        val streams = all.filter { seen.add(it.url) }.sortedByDescending { qualityScore(it.quality) }
+        // Tercih edilen ses dili (Ayarlar > Tercih edilen ses dili) önce gelir, sonra kalite:
+        // dublajlı sürüm, yüksek çözünürlüklü orijinal sesli sürüme yenilmez. Dil bilinmiyorsa yalnızca kalite sıralar.
+        val want = st.prefs.str("audioLang", "tr")
+        fun langRank(s: NuvioStream): Int = when {
+            want.isBlank() || s.lang.isBlank() -> 1
+            s.lang.equals(want, true) -> 2
+            else -> 0
+        }
+        val streams = all.filter { seen.add(it.url) }
+            .sortedWith(compareByDescending<NuvioStream> { langRank(it) }.thenByDescending { qualityScore(it.quality) })
         val res = NuvioResult(streams, if (streams.isEmpty()) notes.joinToString(" · ") else "")
         if (streams.isNotEmpty()) resolveCache[ck] = ResolveCache(streams, res.note, System.currentTimeMillis())
         return res
+    }
+
+    /** Akış adındaki dublaj/dil bilgisini ayrı alana çıkarır: "Film (2023) Türkçe Dublaj 1080p" → "tr".
+     *  Dil adı + dublaj → o dil; tek başına "Dublaj" → "tr" (TR sitelerinin geleneği);
+     *  yalnızca "Altyazılı" → ses orijinal dildedir → ""; bilinmiyorsa "". */
+    fun langFromName(name: String): String {
+        val s = name.lowercase().replace("\u0307", "")
+        val dub = Regex("\\b(dublaj\\w*|dubbed|dub)\\b").containsMatchIn(s)
+        val sub = Regex("\\b(altyaz\\w*|subtitled|subbed|subs?)\\b").containsMatchIn(s)
+        val named = listOf(
+            "tr" to listOf("türkçe", "turkce", "türkce", "turkçe"),
+            "en" to listOf("ingilizce", "english"),
+            "de" to listOf("almanca", "german", "deutsch"),
+            "fr" to listOf("fransızca", "fransizca", "french"),
+            "ar" to listOf("arapça", "arapca", "arabic"),
+            "ru" to listOf("rusça", "rusca", "russian")
+        ).firstOrNull { (_, words) -> words.any { it in s } }?.first
+        return when {
+            dub && named != null -> named
+            dub -> "tr"
+            sub -> ""
+            named != null -> named
+            else -> ""
+        }
     }
 
     private fun qualityScore(q: String): Int {
